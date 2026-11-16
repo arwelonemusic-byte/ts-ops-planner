@@ -47,6 +47,9 @@ export function polygonRenderable(p: ImportedPolygon): RenderablePolygon {
     strokeColor: p.strokeColor,
     strokeOpacity: p.strokeOpacity,
     strokeWidth: p.strokeWidth,
+    strokeWidthMeters: p.strokeWidthMeters ?? 0,
     fillOutside: p.fillOutside,
+    // Shapes saved by older builds carry no flag; they were all closed.
+    closed: p.closed ?? true,
   };
 }

@@ -80,12 +80,15 @@ export function ImportDialog({
       if (m.kind === "custom") custom++;
       else military++;
     }
-    const polygons = stage.result.polygons.length;
+    // Open shapes travel in the polygon list but read as lines.
+    const lines = stage.result.polygons.filter((p) => p.closed === false).length;
+    const polygons = stage.result.polygons.length - lines;
     return {
       custom,
       military,
       polygons,
-      total: custom + military + polygons,
+      lines,
+      total: custom + military + polygons + lines,
     };
   })();
 
@@ -229,6 +232,8 @@ export function ImportDialog({
                   military: parsedCounts.military,
                   polygons: parsedCounts.polygons,
                   w: tp("count.polygon", parsedCounts.polygons),
+                  lines: parsedCounts.lines,
+                  wl: tp("count.line", parsedCounts.lines),
                 })}
               </div>
             </div>

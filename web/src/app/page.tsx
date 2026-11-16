@@ -136,6 +136,10 @@ type ReplayOverlay = {
   polygons: ImportedPolygon[];
 };
 const EMPTY_REPLAY_OVERLAY: ReplayOverlay = { markers: [], lines: [], importedMarkers: [], polygons: [] };
+// Stable "plan hidden" props for the maps (see mapMarkers in the page).
+const NO_MARKERS: RenderableMarker[] = [];
+const NO_LINES: RenderableLine[] = [];
+const NO_POLYGONS: RenderablePolygon[] = [];
 
 /** Global text color for marker labels. Web-only — does not get pushed to the
  *  mod. Lets the user flip to white when the basemap is dark enough that black
@@ -1100,11 +1104,21 @@ export default function Page() {
           w: tp("count.marker", importedMarkers.length),
         }),
       );
-    if (importedPolygons.length)
+    // Open shapes (imported lines) share the polygon list.
+    const impLines = importedPolygons.filter((p) => p.closed === false).length;
+    const impZones = importedPolygons.length - impLines;
+    if (impZones)
       impBits.push(
         t("confirm.imported.polygons", {
-          n: importedPolygons.length,
-          w: tp("count.polygon", importedPolygons.length),
+          n: impZones,
+          w: tp("count.polygon", impZones),
+        }),
+      );
+    if (impLines)
+      impBits.push(
+        t("confirm.imported.polygons", {
+          n: impLines,
+          w: tp("count.line", impLines),
         }),
       );
     const imp = impBits.length ? `, ${impBits.join(", ")}` : "";
@@ -1254,38 +1268,60 @@ export default function Page() {
     }
   }
 
-  // Build renderable markers for the map. Placed markers are interactive;
-  // imported markers render with readOnly=true so MapClient skips selection,
-  // drag, and event handlers for them.
-  function toRenderable(m: PlacedMarker, readOnly: boolean): RenderableMarker {
-    return markerRenderable(m, readOnly, !readOnly && m.id === selectedId);
-  }
-
-  // Imported first so placed markers render on top when positions collide.
-  // In replay mode the plan overlay (when toggled on) must be non-interactive,
-  // so placed markers are forced read-only — defense in depth alongside the
-  // markersInteractive prop gate below.
+  // Renderable plan content for the map. All memoized: replay playback
+  // re-renders this page every animation frame, and fresh arrays would make
+  // both viewports rebuild the whole overlay each frame (2D re-creates every
+  // marker's DOM and re-projects every path; 3D re-runs syncPlan).
+  //
   // In replay mode everything comes from the replay's own overlay.
   const planReadOnly = mode === "replay";
-  const shown =
-    mode === "replay"
-      ? replayOverlay
-      : { markers, lines, importedMarkers, polygons: importedPolygons };
-  const renderable: RenderableMarker[] = [
-    ...shown.importedMarkers.map((m) => toRenderable(m, true)),
-    ...shown.markers.map((m) => toRenderable(m, planReadOnly)),
-  ];
+  const shown = useMemo(
+    () =>
+      mode === "replay"
+        ? replayOverlay
+        : { markers, lines, importedMarkers, polygons: importedPolygons },
+    [mode, replayOverlay, markers, lines, importedMarkers, importedPolygons],
+  );
+  // Imported first so placed markers render on top when positions collide.
+  // Imported markers render with readOnly=true so MapClient skips selection,
+  // drag, and event handlers for them. In replay mode the plan overlay (when
+  // toggled on) must be non-interactive, so placed markers are forced
+  // read-only — defense in depth alongside the markersInteractive prop gate
+  // below.
+  const renderable: RenderableMarker[] = useMemo(
+    () => [
+      ...shown.importedMarkers.map((m) => markerRenderable(m, true)),
+      ...shown.markers.map((m) =>
+        markerRenderable(m, planReadOnly, !planReadOnly && m.id === selectedId),
+      ),
+    ],
+    [shown, planReadOnly, selectedId],
+  );
 
-  const renderablePolygons: RenderablePolygon[] = shown.polygons.map(polygonRenderable);
+  const renderablePolygons: RenderablePolygon[] = useMemo(
+    () => shown.polygons.map(polygonRenderable),
+    [shown],
+  );
 
   // Renderable lines for the map: append in-progress draft rubber-band if drafting.
-  const renderableLines: RenderableLine[] = shown.lines.map((l) => ({
-    id: l.id,
-    color: findColor(l.colorName).hex,
-    widthMeters: LINE_WIDTH_METERS[l.width],
-    points: l.points,
-    selected: l.id === selectedLineId,
-  }));
+  const renderableLines: RenderableLine[] = useMemo(
+    () =>
+      shown.lines.map((l) => ({
+        id: l.id,
+        color: findColor(l.colorName).hex,
+        widthMeters: LINE_WIDTH_METERS[l.width],
+        points: l.points,
+        selected: l.id === selectedLineId,
+      })),
+    [shown, selectedLineId],
+  );
+  // What both viewports receive: the plan (always in plan mode, behind the
+  // Plan toggle in replay). The empty fallback is a constant so toggling the
+  // overlay off doesn't hand the maps a new array every frame either.
+  const planShown = mode === "plan" || showPlan;
+  const mapMarkers = planShown ? renderable : NO_MARKERS;
+  const mapLines = planShown ? renderableLines : NO_LINES;
+  const mapPolygons = planShown ? renderablePolygons : NO_POLYGONS;
   const draftRender =
     tool === "line" && draftPoints.length > 0
       ? {
@@ -1302,15 +1338,20 @@ export default function Page() {
   // mousemove); on mobile `cursor` stays null between taps, so `end` may be
   // null until the second click. MapClient still shows a start-dot anchor in
   // that case.
+  // Memoized for the same per-frame reason as the plan content: the ruler
+  // works during replay playback too.
   const rulerLiveEnd = rulerEnd ?? cursor;
-  const rulerRender =
-    tool === "ruler" && rulerStart
-      ? {
-          start: rulerStart,
-          end: rulerLiveEnd,
-          pending: rulerEnd === null,
-        }
-      : null;
+  const rulerRender = useMemo(
+    () =>
+      tool === "ruler" && rulerStart
+        ? {
+            start: rulerStart,
+            end: rulerLiveEnd,
+            pending: rulerEnd === null,
+          }
+        : null,
+    [tool, rulerStart, rulerLiveEnd, rulerEnd],
+  );
 
   const losResult = useMemo(() => {
     if (tool !== "ruler" || rulerMode !== "line") return null;
@@ -2678,9 +2719,9 @@ export default function Page() {
         {hubHold ? <MapLoadingFallback /> : <MapClient
           mapConfig={effectiveMapConfig}
           labelColor={labelColor}
-          markers={mode === "plan" || showPlan ? renderable : []}
-          lines={mode === "plan" || showPlan ? renderableLines : []}
-          polygons={mode === "plan" || showPlan ? renderablePolygons : []}
+          markers={mapMarkers}
+          lines={mapLines}
+          polygons={mapPolygons}
           planOpacity={mode === "replay" && showPlan ? planOpacity : 1}
           mapFocus={mapFocus}
           showCursorHint={mode !== "replay"}
@@ -2726,9 +2767,9 @@ export default function Page() {
           <MapClient3D
             mapConfig={effectiveMapConfig}
             labelColor={labelColor}
-            markers={mode === "plan" || showPlan ? renderable : []}
-            lines={mode === "plan" || showPlan ? renderableLines : []}
-            polygons={mode === "plan" || showPlan ? renderablePolygons : []}
+            markers={mapMarkers}
+            lines={mapLines}
+            polygons={mapPolygons}
             draft={mode === "replay" ? null : draftRender}
             ruler={rulerRender}
             rulerMode={rulerMode}

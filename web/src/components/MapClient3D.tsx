@@ -1287,10 +1287,12 @@ export default function MapClient3D({
 
       // Imported polygons first (under lines/markers, matching 2D order).
       // fillOutside zones render outline-only: the 2D exterior mask (world
-      // ring minus zone hole) doesn't port to a draped mesh.
+      // ring minus zone hole) doesn't port to a draped mesh. Open shapes
+      // (lines) are a stroke with no fill and no closing segment; a metric
+      // width becomes a real world-unit ribbon like plan lines.
       for (const poly of p.polygons) {
         if (poly.points.length < 2) continue;
-        if (!poly.fillOutside && poly.fillOpacity > 0) {
+        if (poly.closed && !poly.fillOutside && poly.fillOpacity > 0) {
           const fill = drapedPolygonFill(
             g,
             poly.points,
@@ -1301,10 +1303,12 @@ export default function MapClient3D({
         }
         world.planGroup.add(
           makePlanLine(
-            drapedPolylinePositions(g, poly.points, LINE_LIFT, true),
+            drapedPolylinePositions(g, poly.points, LINE_LIFT, poly.closed),
             lineMat({
               color: poly.strokeColor,
-              widthPx: poly.strokeWidth,
+              ...(poly.strokeWidthMeters > 0
+                ? { widthMeters: poly.strokeWidthMeters }
+                : { widthPx: poly.strokeWidth }),
               opacity: poly.strokeOpacity * p.planOpacity,
             }),
           ),

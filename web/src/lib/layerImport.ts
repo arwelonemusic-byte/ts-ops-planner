@@ -37,10 +37,14 @@ type MilitaryMarker = BaseMarker & {
 
 export type ImportedMarker = CustomMarker | MilitaryMarker;
 
+/** One TS_MapOverlay shape: a closed zone, or — `closed === false` — an open
+ *  polyline drawn as a stroke only (mission-builder "Lines", hand-placed
+ *  phase lines). The two optional fields are absent on shapes saved by
+ *  older planner builds: absent `closed` = closed, absent width = pixels. */
 export type ImportedPolygon = {
   id: string;
-  /** Polygon ring in [worldX, worldY] pairs (Reforger X/Z). No repeated
-   *  closing vertex — Leaflet closes automatically. */
+  /** Vertices in [worldX, worldY] pairs (Reforger X/Z). No repeated
+   *  closing vertex — Leaflet closes rings automatically. */
   points: [number, number][];
   /** Solid fill color "#rrggbb" (sRGB). */
   fillColor: string;
@@ -49,9 +53,16 @@ export type ImportedPolygon = {
   strokeOpacity: number;
   /** Stroke width in pixels, matches LineDrawCommand.m_fWidth in the mod. */
   strokeWidth: number;
+  /** Stroke width in world metres (TS_MapOverlayComponent
+   *  m_OutlineWidthMeters). When > 0 it wins over `strokeWidth`, exactly
+   *  like the mod: width = max(1.5 px, metres × px-per-metre). */
+  strokeWidthMeters?: number;
   /** When true, render the exterior of the polygon filled (the interior is
    *  transparent). The outline still traces the polygon itself. */
   fillOutside: boolean;
+  /** PolylineShapeEntity IsClosed. Open shapes have no fill and no closing
+   *  segment. */
+  closed?: boolean;
 };
 
 export type ImportResult = {
@@ -336,9 +347,9 @@ function* iterSlotInners(layerInner: string): IterableIterator<string> {
 }
 
 // ---------------------------------------------------------------------------
-// Polygon zones — $grp PolylineShapeEntity : "{PREFAB_GUID}..." instances.
-// Only overrides are serialized in the .layer, so we merge against the
-// known prefab's defaults.
+// Polygon zones and lines — PolylineShapeEntity instances (prefab or
+// standalone). Only overrides are serialized in the .layer, so we merge
+// against the known prefab's (or the classes') defaults.
 // ---------------------------------------------------------------------------
 
 type PrefabDefaults = {
@@ -349,6 +360,9 @@ type PrefabDefaults = {
   outline: [number, number, number, number];
   outlineWidth: number;
   fillOutside: boolean;
+  /** PolylineShapeEntity IsClosed (TS_MapOverlay.et sets 1; the class
+   *  default is 0 — Workbench writes `IsClosed 1` on every hand-placed zone). */
+  isClosed: boolean;
 };
 
 /** Known TS_MapOverlay prefab defaults. Keyed by prefab GUID as seen in the
@@ -373,12 +387,13 @@ const PREFAB_DEFAULTS: Record<string, PrefabDefaults> = {
     outline: [0, 0, 0, 1],
     outlineWidth: 3.0,
     fillOutside: true,
+    isClosed: true,
   },
 };
 
 /** Class-level defaults for a standalone `PolylineShapeEntity { ... }` that
  *  has no prefab reference. Sourced from TS_MapOverlayComponent attribute
- *  declarations. */
+ *  declarations and the PolylineShapeEntity class (IsClosed 0). */
 const STANDALONE_POLYGON_DEFAULTS: PrefabDefaults = {
   vertexOrder: [],
   vertexLocalPos: {},
@@ -386,6 +401,7 @@ const STANDALONE_POLYGON_DEFAULTS: PrefabDefaults = {
   outline: [1, 0, 0, 1],
   outlineWidth: 3.0,
   fillOutside: false,
+  isClosed: false,
 };
 
 const SHAPE_POINT_HEADER = /ShapePoint\s+"\{([^"}]+)\}"\s*/g;
@@ -500,8 +516,14 @@ function parsePolygonInstance(
   const angles = readVector(inner, "angles") ?? [0, 0, 0];
   const scale = readFloat(inner, "scale") ?? 1;
 
-  // Overrides for vertex positions, keyed by GUID.
-  const overrides: Record<string, [number, number, number]> = {};
+  // `IsClosed` sits at entity level; nothing nested in the instance uses the
+  // name, so a whole-block search is safe.
+  const closedRaw = readInt(inner, "IsClosed");
+  const closed = closedRaw != null ? closedRaw !== 0 : defaults.isClosed;
+
+  // Overrides for vertex positions, keyed by GUID, in file order (a Map —
+  // a standalone shape's point order IS its file order).
+  const overrides = new Map<string, [number, number, number]>();
   const pointsBlock = findNamedBlock(inner, "Points");
   if (pointsBlock) {
     SHAPE_POINT_HEADER.lastIndex = 0;
@@ -512,24 +534,28 @@ function parsePolygonInstance(
       if (!braced) break;
       SHAPE_POINT_HEADER.lastIndex = braced.end;
       const pos = readVector(braced.inner, "Position");
-      if (pos) overrides[guid] = pos;
+      if (pos) overrides.set(guid, pos);
     }
   }
 
   // Merge prefab defaults with overrides, preserving prefab's winding order.
   const localVerts: [number, number, number][] = [];
   for (const guid of defaults.vertexOrder) {
-    localVerts.push(overrides[guid] ?? defaults.vertexLocalPos[guid]);
+    localVerts.push(overrides.get(guid) ?? defaults.vertexLocalPos[guid]);
   }
   // Also include any override GUIDs the prefab doesn't know about (future-
-  // proofing for prefabs with added vertices).
-  for (const guid of Object.keys(overrides)) {
-    if (!defaults.vertexLocalPos[guid]) localVerts.push(overrides[guid]);
+  // proofing for prefabs with added vertices; every point of a standalone
+  // shape).
+  for (const [guid, pos] of overrides) {
+    if (!defaults.vertexLocalPos[guid]) localVerts.push(pos);
   }
 
-  if (localVerts.length < 3) {
+  // Same thresholds as TS_MapOverlayComponent: an area needs 3 points, a
+  // stroke 2.
+  const minVerts = closed ? 3 : 2;
+  if (localVerts.length < minVerts) {
     warnings.push(
-      `Polygon at (${coords[0]}, ${coords[2]}) has only ${localVerts.length} vertices — skipped`,
+      `${closed ? "Polygon" : "Line"} at (${coords[0]}, ${coords[2]}) has only ${localVerts.length} vertices — skipped`,
     );
     return null;
   }
@@ -545,6 +571,7 @@ function parsePolygonInstance(
   let fill = defaults.fill;
   let outline = defaults.outline;
   let outlineWidth = defaults.outlineWidth;
+  let outlineWidthMeters = 0;
   let fillOutside = defaults.fillOutside;
   if (componentsBlock) {
     for (const comp of iterBlocks(componentsBlock, OVERLAY_COMPONENT_HEADER)) {
@@ -553,8 +580,11 @@ function parsePolygonInstance(
       if (f) fill = f;
       const o = readColor(ci, "m_OutlineColor");
       if (o) outline = o;
+      // `\b…\s` keeps m_OutlineWidth from matching m_OutlineWidthMeters.
       const w = readFloat(ci, "m_OutlineWidth");
       if (w != null) outlineWidth = w;
+      const wm = readFloat(ci, "m_OutlineWidthMeters");
+      if (wm != null) outlineWidthMeters = wm;
       const fo = readInt(ci, "m_FillOutside");
       if (fo != null) fillOutside = fo !== 0;
     }
@@ -564,11 +594,14 @@ function parsePolygonInstance(
     id: crypto.randomUUID(),
     points: worldPts,
     fillColor: rgbFloatsToHex(fill[0], fill[1], fill[2]),
-    fillOpacity: clamp01(fill[3]),
+    // The mod only fills closed shapes (fill-outside included).
+    fillOpacity: closed ? clamp01(fill[3]) : 0,
     strokeColor: rgbFloatsToHex(outline[0], outline[1], outline[2]),
     strokeOpacity: clamp01(outline[3]),
     strokeWidth: Math.max(0, outlineWidth),
-    fillOutside,
+    strokeWidthMeters: Math.max(0, outlineWidthMeters),
+    fillOutside: closed && fillOutside,
+    closed,
   };
 }
 

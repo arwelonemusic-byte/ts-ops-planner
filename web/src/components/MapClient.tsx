@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Circle,
   CircleMarker,
@@ -61,7 +61,12 @@ export type RenderablePolygon = {
   strokeColor: string;     // "#rrggbb"
   strokeOpacity: number;   // 0..1
   strokeWidth: number;     // pixels
+  /** World-metre stroke (TS_MapOverlayComponent m_OutlineWidthMeters); when
+   *  > 0 it replaces `strokeWidth`, scaling with zoom like plan lines. */
+  strokeWidthMeters: number;
   fillOutside: boolean;
+  /** false = open polyline: stroke only, no fill, no closing segment. */
+  closed: boolean;
 };
 
 /** Live character rendered during replay playback. Rendered as a small SVG
@@ -877,6 +882,205 @@ function RotationHandle({
   );
 }
 
+// ---- Plan overlay items --------------------------------------------------
+// Memoized one-per-item so a MapClient re-render leaves them alone. Replay
+// playback re-renders MapClient every animation frame; inline, every plan
+// marker got a fresh DivIcon (Leaflet tears down and rebuilds its DOM) and
+// every line/zone fresh positions + pathOptions (re-projected and restyled),
+// which dropped playback from ~140 to ~35 fps with a real plan shown. The
+// inner useMemos keep an opacity-slider tick down to a restyle.
+
+/** Click/drag handlers, read through a ref so fresh page-level functions
+ *  don't defeat the memo. */
+type PlanCallbacks = {
+  onMarkerClick: (id: string) => void;
+  onMarkerDrag: (id: string, p: ClickPoint) => void;
+  onLineClick: (id: string) => void;
+};
+
+/** Imported Markers.layer shape. Closed zones: fill-outside uses a ring
+ *  polygon (world outer, zone inner) for the exterior mask; the stroke
+ *  always traces the zone itself. Open shapes (mission-builder lines, phase
+ *  lines) are a stroke only. A metric width scales with zoom like a plan
+ *  line, matching the mod. Non-interactive. */
+const PlanPolygon = memo(function PlanPolygon({
+  p,
+  worldRing,
+  opacity,
+  zoom,
+}: {
+  p: RenderablePolygon;
+  worldRing: [number, number][];
+  opacity: number;
+  zoom: number;
+}) {
+  const ring = useMemo(
+    () => p.points.map(([x, y]) => [y, x] as [number, number]),
+    [p.points],
+  );
+  const fillPositions = useMemo(
+    () => (p.fillOutside ? [worldRing, ring] : ring),
+    [p.fillOutside, worldRing, ring],
+  );
+  const weight =
+    p.strokeWidthMeters > 0 ? metersToWeight(p.strokeWidthMeters, zoom) : p.strokeWidth;
+  if (!p.closed) {
+    return (
+      <Polyline
+        positions={ring}
+        pathOptions={{
+          color: p.strokeColor,
+          opacity: p.strokeOpacity * opacity,
+          weight,
+          lineCap: "butt",
+          lineJoin: "round",
+          interactive: false,
+        }}
+      />
+    );
+  }
+  return (
+    <>
+      <Polygon
+        positions={fillPositions}
+        pathOptions={{
+          fillColor: p.fillColor,
+          fillOpacity: p.fillOpacity * opacity,
+          stroke: false,
+          interactive: false,
+        }}
+      />
+      <Polygon
+        positions={ring}
+        pathOptions={{
+          color: p.strokeColor,
+          opacity: p.strokeOpacity * opacity,
+          weight,
+          fill: false,
+          interactive: false,
+        }}
+      />
+    </>
+  );
+});
+
+/** Committed line — selection halo rendered as a thicker faint stroke beneath. */
+const PlanLine = memo(function PlanLine({
+  ln,
+  zoom,
+  opacity,
+  interactive,
+  cbRef,
+}: {
+  ln: RenderableLine;
+  zoom: number;
+  opacity: number;
+  interactive: boolean;
+  cbRef: RefObject<PlanCallbacks>;
+}) {
+  const latlngs = useMemo(
+    () => ln.points.map(([x, y]) => [y, x] as [number, number]),
+    [ln.points],
+  );
+  const weight = metersToWeight(ln.widthMeters, zoom);
+  return (
+    <>
+      {ln.selected && (
+        <Polyline
+          positions={latlngs}
+          pathOptions={{
+            color: "#fbbf24",
+            weight: weight + 8,
+            opacity: 0.55 * opacity,
+            interactive: false,
+          }}
+        />
+      )}
+      <Polyline
+        positions={latlngs}
+        pathOptions={{
+          color: ln.color,
+          weight,
+          opacity,
+          lineCap: "butt",
+          lineJoin: "round",
+          interactive: false,
+        }}
+      />
+      {/* Invisible hit area — keeps click targets generous at zoom levels
+          where the visible stroke thins to its 1.5px floor. */}
+      {interactive && (
+        <Polyline
+          positions={latlngs}
+          bubblingMouseEvents={false}
+          pathOptions={{
+            color: ln.color,
+            weight: Math.max(weight, 14),
+            opacity: 0,
+            lineCap: "butt",
+            lineJoin: "round",
+          }}
+          eventHandlers={{
+            click: (e) => {
+              L.DomEvent.stopPropagation(e);
+              cbRef.current.onLineClick(ln.id);
+            },
+          }}
+        />
+      )}
+    </>
+  );
+});
+
+const PlanMarker = memo(function PlanMarker({
+  m,
+  interactive,
+  labelColor,
+  opacity,
+  cbRef,
+}: {
+  m: RenderableMarker;
+  interactive: boolean;
+  labelColor: "black" | "white";
+  opacity: number;
+  cbRef: RefObject<PlanCallbacks>;
+}) {
+  const position = useMemo(
+    () => [m.worldY, m.worldX] as [number, number],
+    [m.worldY, m.worldX],
+  );
+  const icon = useMemo(
+    () => makeIcon(m, interactive, labelColor),
+    [m, interactive, labelColor],
+  );
+  return (
+    <Marker
+      position={position}
+      icon={icon}
+      draggable={interactive}
+      interactive={interactive}
+      opacity={opacity}
+      eventHandlers={
+        interactive
+          ? {
+              click: (e) => {
+                L.DomEvent.stopPropagation(e);
+                cbRef.current.onMarkerClick(m.id);
+              },
+              dragend: (e) => {
+                const ll = (e.target as L.Marker).getLatLng();
+                cbRef.current.onMarkerDrag(m.id, {
+                  worldX: Math.round(ll.lng),
+                  worldY: Math.round(ll.lat),
+                });
+              },
+            }
+          : undefined
+      }
+    />
+  );
+});
+
 /** Floating duplicate/delete overlay anchored below a selected marker. */
 function MarkerActions({
   worldX,
@@ -1080,6 +1284,12 @@ export default function MapClient({
   useEffect(() => {
     onApiRef.current = onApi;
   }, [onApi]);
+  // Plan-item handlers for the memoized PlanLine/PlanMarker (refreshed
+  // every render, so they never go stale).
+  const planCbRef = useRef<PlanCallbacks>({ onMarkerClick, onMarkerDrag, onLineClick });
+  useEffect(() => {
+    planCbRef.current = { onMarkerClick, onMarkerDrag, onLineClick };
+  });
   const worldBounds = useMemo(() => boundsFor(mapConfig), [mapConfig]);
   // For tiled maps, shift the world into the positive pixel quadrant via a custom
   // CRS transformation. Default CRS.Simple maps our (lat=worldY) → pixel_y = -lat,
@@ -1095,6 +1305,16 @@ export default function MapClient({
     });
   }, [mapConfig]);
   const panBounds = useMemo(() => panBoundsFor(mapConfig), [mapConfig]);
+  // Outer ring of fill-outside zones (the whole world, as latlngs).
+  const worldRing = useMemo<[number, number][]>(
+    () => [
+      [mapConfig.worldBL[1], mapConfig.worldBL[0]],
+      [mapConfig.worldBL[1], mapConfig.worldUR[0]],
+      [mapConfig.worldUR[1], mapConfig.worldUR[0]],
+      [mapConfig.worldUR[1], mapConfig.worldBL[0]],
+    ],
+    [mapConfig],
+  );
 
   // Lazy-load the heightmap when mapConfig changes (or clear it if this world
   // doesn't have one).
@@ -1182,41 +1402,10 @@ export default function MapClient({
         />
       )}
 
-      {/* Imported polygon zones. Fill-outside uses a ring polygon (worldBounds
-          outer, zone inner) for the exterior mask; the stroke always traces
-          the zone itself. Non-interactive. */}
-      {polygons.map((p) => {
-        const ring = p.points.map(([x, y]) => [y, x] as [number, number]);
-        const outer: [number, number][] = [
-          [mapConfig.worldBL[1], mapConfig.worldBL[0]],
-          [mapConfig.worldBL[1], mapConfig.worldUR[0]],
-          [mapConfig.worldUR[1], mapConfig.worldUR[0]],
-          [mapConfig.worldUR[1], mapConfig.worldBL[0]],
-        ];
-        return (
-          <div key={p.id} style={{ display: "contents" }}>
-            <Polygon
-              positions={p.fillOutside ? [outer, ring] : ring}
-              pathOptions={{
-                fillColor: p.fillColor,
-                fillOpacity: p.fillOpacity * planOpacity,
-                stroke: false,
-                interactive: false,
-              }}
-            />
-            <Polygon
-              positions={ring}
-              pathOptions={{
-                color: p.strokeColor,
-                opacity: p.strokeOpacity * planOpacity,
-                weight: p.strokeWidth,
-                fill: false,
-                interactive: false,
-              }}
-            />
-          </div>
-        );
-      })}
+      {/* Imported polygon zones (Markers.layer), under everything else. */}
+      {polygons.map((p) => (
+        <PlanPolygon key={p.id} p={p} worldRing={worldRing} opacity={planOpacity} zoom={zoom} />
+      ))}
 
       <FitWorld bounds={worldBounds} />
       <ZoomTracker onChange={setZoom} />
@@ -1228,58 +1417,16 @@ export default function MapClient({
       />
       {showCursorHint && <CursorHint sampler={heightmap} />}
 
-      {/* Committed lines — selection halo rendered as a thicker faint stroke beneath. */}
-      {lines.map((ln) => {
-        const latlngs = ln.points.map(([x, y]) => [y, x] as [number, number]);
-        const weight = metersToWeight(ln.widthMeters, zoom);
-        return (
-          <div key={ln.id} style={{ display: "contents" }}>
-            {ln.selected && (
-              <Polyline
-                positions={latlngs}
-                pathOptions={{
-                  color: "#fbbf24",
-                  weight: weight + 8,
-                  opacity: 0.55 * planOpacity,
-                  interactive: false,
-                }}
-              />
-            )}
-            <Polyline
-              positions={latlngs}
-              pathOptions={{
-                color: ln.color,
-                weight,
-                opacity: planOpacity,
-                lineCap: "butt",
-                lineJoin: "round",
-                interactive: false,
-              }}
-            />
-            {/* Invisible hit area — keeps click targets generous at zoom levels
-                where the visible stroke thins to its 1.5px floor. */}
-            {linesInteractive && (
-              <Polyline
-                positions={latlngs}
-                bubblingMouseEvents={false}
-                pathOptions={{
-                  color: ln.color,
-                  weight: Math.max(weight, 14),
-                  opacity: 0,
-                  lineCap: "butt",
-                  lineJoin: "round",
-                }}
-                eventHandlers={{
-                  click: (e) => {
-                    L.DomEvent.stopPropagation(e);
-                    onLineClick(ln.id);
-                  },
-                }}
-              />
-            )}
-          </div>
-        );
-      })}
+      {lines.map((ln) => (
+        <PlanLine
+          key={ln.id}
+          ln={ln}
+          zoom={zoom}
+          opacity={planOpacity}
+          interactive={linesInteractive}
+          cbRef={planCbRef}
+        />
+      ))}
 
       {/* Ruler measurement. Two variants:
           - line: straight segment from A→B with distance + bearing label.
@@ -1390,36 +1537,16 @@ export default function MapClient({
         />
       )}
 
-      {markers.map((m) => {
-        const interactive = markersInteractive && !m.readOnly;
-        return (
-          <Marker
-            key={m.id}
-            position={[m.worldY, m.worldX]}
-            icon={makeIcon(m, interactive, labelColor)}
-            draggable={interactive}
-            interactive={interactive}
-            opacity={planOpacity}
-            eventHandlers={
-              interactive
-                ? {
-                    click: (e) => {
-                      L.DomEvent.stopPropagation(e);
-                      onMarkerClick(m.id);
-                    },
-                    dragend: (e) => {
-                      const ll = (e.target as L.Marker).getLatLng();
-                      onMarkerDrag(m.id, {
-                        worldX: Math.round(ll.lng),
-                        worldY: Math.round(ll.lat),
-                      });
-                    },
-                  }
-                : undefined
-            }
-          />
-        );
-      })}
+      {markers.map((m) => (
+        <PlanMarker
+          key={m.id}
+          m={m}
+          interactive={markersInteractive && !m.readOnly}
+          labelColor={labelColor}
+          opacity={planOpacity}
+          cbRef={planCbRef}
+        />
+      ))}
 
       {/* Replay-mode shot tracers/explosions. Imperative: ReplayShotLayer
           owns a single LayerGroup and rebuilds its contents each frame from
