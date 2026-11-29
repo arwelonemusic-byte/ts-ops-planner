@@ -19,6 +19,8 @@ type Props = {
   onToggleSat?: () => void;
   /** Also on narrow screens — an embed is narrow even on desktop. */
   alwaysShown?: boolean;
+  /** Shift left on desktop when the right-side Debrief panel is open. */
+  rightOffset?: boolean;
 };
 
 const BTN =
@@ -34,10 +36,11 @@ export default function MapViewControls({
   satLayer,
   onToggleSat,
   alwaysShown = false,
+  rightOffset = false,
 }: Props) {
   const { t } = useT();
   return (
-    <div className={`${alwaysShown ? "" : "max-md:hidden"} absolute top-4 right-4 z-[1000] flex flex-col gap-px rounded-[8px] overflow-hidden shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)]`}>
+    <div className={`${alwaysShown ? "" : "max-md:hidden"} absolute top-4 ${rightOffset ? "right-4 md:right-[312px]" : "right-4"} z-[1000] flex flex-col gap-px rounded-[8px] overflow-hidden shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)]`}>
       <button
         type="button"
         aria-label={t("view.zoomIn")}

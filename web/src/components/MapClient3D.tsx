@@ -133,6 +133,8 @@ type Props = {
   /** Satellite basemap as the terrain texture (maps with MapConfig.sat only). */
   satLayer?: boolean;
   onToggleSat?: () => void;
+  /** Shift top-right controls left when the right-side Debrief panel is open. */
+  rightOffset?: boolean;
 };
 
 const POLAR_MIN = (1 * Math.PI) / 180;
@@ -838,6 +840,7 @@ export default function MapClient3D({
   onToggleView,
   satLayer = false,
   onToggleSat,
+  rightOffset = false,
 }: Props) {
   const mountRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<World | null>(null);
@@ -2355,11 +2358,12 @@ export default function MapClient3D({
         satAvailable={!!mapConfig.sat}
         satLayer={satLayer}
         onToggleSat={onToggleSat}
+        rightOffset={rightOffset}
       />
 
       {/* coordinate + elevation readout (no scale bar — perspective has no
           single scale) */}
-      <div className="max-md:hidden absolute right-4 bottom-4 z-[1000] pointer-events-none">
+      <div className={`max-md:hidden absolute ${rightOffset ? "right-[312px]" : "right-4"} bottom-4 z-[1000] pointer-events-none`}>
         <div className="bg-[rgba(32,36,39,0.9)] rounded-[8px] px-[10px] py-[6px] shadow-[0px_4px_12px_0px_rgba(0,0,0,0.4)]">
           <span ref={coordsRef} className="font-mono text-[11px] leading-none font-medium text-white/75">
             {"—"}

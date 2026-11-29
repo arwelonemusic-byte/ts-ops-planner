@@ -83,6 +83,14 @@ import {
 } from "@/lib/markerText";
 import LineOfSightPanel from "@/components/LineOfSightPanel";
 import { ReplayEventLog } from "@/components/ReplayEventLog";
+import { DebriefJoinModal } from "@/components/DebriefJoinModal";
+import { DebriefPanel } from "@/components/DebriefPanel";
+import {
+  createDebriefRoom,
+  fetchDebriefMe,
+  type DebriefSession,
+  type DebriefViewer,
+} from "@/lib/debrief";
 
 type PickerTab = "military" | "vanilla" | "ts" | "favorites";
 
@@ -499,6 +507,82 @@ export default function Page() {
   // (a MapContainer remount) during its opening zoom animation throws
   // Leaflet's `_leaflet_pos` error. Set at hydration, cleared by openFromHub.
   const [hubHold, setHubHold] = useState(false);
+
+  // Debrief voice room (Stage 1: standalone voice room).
+  const [debriefConfigured, setDebriefConfigured] = useState(false);
+  const [debriefViewer, setDebriefViewer] = useState<DebriefViewer | null>(null);
+  const [debriefSession, setDebriefSession] = useState<DebriefSession | null>(null);
+  const [debriefJoinCode, setDebriefJoinCode] = useState<string | null>(null);
+  const [debriefBusy, setDebriefBusy] = useState(false);
+  const [debriefToast, setDebriefToast] = useState<string | null>(null);
+  const debriefToastTimerRef = useRef<number | null>(null);
+
+  const showDebriefToast = useCallback((msg: string) => {
+    setDebriefToast(msg);
+    if (debriefToastTimerRef.current) {
+      window.clearTimeout(debriefToastTimerRef.current);
+    }
+    debriefToastTimerRef.current = window.setTimeout(() => {
+      setDebriefToast(null);
+      debriefToastTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  const buildDebriefUrl = useCallback((code: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("debrief", code);
+    return url.toString();
+  }, []);
+
+  const setDebriefQueryParam = useCallback((code: string | null) => {
+    const url = new URL(window.location.href);
+    if (code) url.searchParams.set("debrief", code);
+    else url.searchParams.delete("debrief");
+    window.history.replaceState(null, "", url.toString());
+  }, []);
+
+  const copyDebriefLink = useCallback(
+    (code: string) => {
+      const link = buildDebriefUrl(code);
+      navigator.clipboard?.writeText(link).catch(() => {});
+      showDebriefToast(t("debrief.toast.copied"));
+    },
+    [buildDebriefUrl, showDebriefToast, t],
+  );
+
+  async function handleStartDebrief() {
+    setMenuOpen(false);
+    if (debriefSession) {
+      copyDebriefLink(debriefSession.code);
+      return;
+    }
+    if (debriefBusy) return;
+    setDebriefBusy(true);
+    try {
+      const session = await createDebriefRoom();
+      setDebriefSession(session);
+      setDebriefQueryParam(session.code);
+      copyDebriefLink(session.code);
+    } catch {
+      showDebriefToast(t("debrief.toast.createFailed"));
+    } finally {
+      setDebriefBusy(false);
+    }
+  }
+
+  function handleDebriefJoined(session: DebriefSession) {
+    setDebriefJoinCode(null);
+    setDebriefSession(session);
+    setDebriefQueryParam(session.code);
+  }
+
+  function handleDebriefLeave(reasonMessage?: string) {
+    setDebriefSession(null);
+    setDebriefQueryParam(null);
+    if (reasonMessage) {
+      showDebriefToast(reasonMessage);
+    }
+  }
 
   // Hydrate from localStorage once on mount.
   useEffect(() => {
@@ -1758,6 +1842,28 @@ export default function Page() {
     }
   }
 
+  // Fetch debrief capability & shared TS Hub login status, plus inspect ?debrief=CODE.
+  useEffect(() => {
+    let cancelled = false;
+    fetchDebriefMe().then((res) => {
+      if (cancelled) return;
+      setDebriefConfigured(res.configured);
+      setDebriefViewer(res.viewer);
+    });
+    if (typeof window !== "undefined") {
+      const code = new URLSearchParams(window.location.search)
+        .get("debrief")
+        ?.trim()
+        .toUpperCase();
+      if (code && /^[A-Z0-9]{4,12}$/.test(code)) {
+        setDebriefJoinCode(code);
+      }
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Auto-load on mount when ?replay=CODE is in the URL. Switches into
   // replay mode at the same time. Runs once — and crucially, sets
   // `mountProcessedRef` regardless of whether a code was found, so the
@@ -2761,6 +2867,7 @@ export default function Page() {
           onToggleView={() => setView3D(!view3D)}
           satLayer={satLayer}
           onToggleSat={toggleSat}
+          rightOffset={!!debriefSession}
         />}
         </div>
         {view3D && (
@@ -2806,6 +2913,7 @@ export default function Page() {
             onToggleView={() => setView3D(false)}
             satLayer={satLayer}
             onToggleSat={toggleSat}
+            rightOffset={!!debriefSession}
           />
         )}
 
@@ -2966,6 +3074,9 @@ export default function Page() {
                   currentMapKey={mode === "replay" ? effectiveMapConfig.key : mapKey}
                   currentMode={mode}
                   isReplayMode={mode === "replay"}
+                  showDebrief={debriefConfigured && Boolean(debriefViewer?.isAdmin)}
+                  debriefActive={!!debriefSession}
+                  onDebrief={handleStartDebrief}
                 />
               )}
             </div>
@@ -3149,6 +3260,31 @@ export default function Page() {
       )}
 
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+
+      {debriefJoinCode && !debriefSession && (
+        <DebriefJoinModal
+          code={debriefJoinCode}
+          onJoined={handleDebriefJoined}
+          onClose={() => {
+            setDebriefJoinCode(null);
+            setDebriefQueryParam(null);
+          }}
+        />
+      )}
+
+      {debriefSession && (
+        <DebriefPanel
+          session={debriefSession}
+          onCopyLink={() => copyDebriefLink(debriefSession.code)}
+          onLeave={handleDebriefLeave}
+        />
+      )}
+
+      {debriefToast && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[1900] pointer-events-none px-4 py-2 rounded-[8px] bg-[#202427] border border-[#2e3439] shadow-[0px_8px_24px_rgba(0,0,0,0.45)] text-[13px] font-medium text-white">
+          {debriefToast}
+        </div>
+      )}
 
       {menuPicker === "map" && (
         <ListPickerDialog
@@ -3855,6 +3991,9 @@ function MenuDropdown({
   currentMapKey,
   currentMode,
   isReplayMode,
+  showDebrief = false,
+  debriefActive = false,
+  onDebrief,
 }: {
   onClose: () => void;
   onClearAll: () => void;
@@ -3880,6 +4019,9 @@ function MenuDropdown({
   /** When true, hide plan-mode-only menu items (Import, Import-from-code,
    *  Clear all). The replay viewer doesn't need them. */
   isReplayMode: boolean;
+  showDebrief?: boolean;
+  debriefActive?: boolean;
+  onDebrief?: () => void;
 }) {
   const { t, locale, setLocale } = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -4069,6 +4211,25 @@ function MenuDropdown({
             className="w-full text-left px-3 py-2 text-[14px] leading-[20px] text-[#f26f63] hover:bg-[#f26f63]/10 disabled:text-[#f26f63]/30 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors"
           >
             {t("menu.clearAll")}
+          </button>
+        </>
+      )}
+      {showDebrief && onDebrief && (
+        <>
+          <div className="my-1 h-px bg-[#2e3439]" />
+          <button
+            type="button"
+            onClick={onDebrief}
+            className="w-full text-left px-3 py-2 text-[14px] leading-[20px] text-white hover:bg-[#2e3439] transition-colors flex items-center gap-2"
+          >
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                debriefActive ? "bg-[#4ade80]" : "bg-[#f4db50]"
+              }`}
+            />
+            <span>
+              {debriefActive ? t("menu.debriefCopy") : t("menu.debrief")}
+            </span>
           </button>
         </>
       )}

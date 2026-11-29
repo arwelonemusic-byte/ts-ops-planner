@@ -451,3 +451,17 @@ Adding another is the whole reason the pipeline above is documented.
 - **Replay: storage size cleanup.** Long ops (90+ min, 30+ AI) approach the Neon free-tier quota. Trimming dead air is web-side only — the underlying rows still carry the full event stream. A periodic compaction job that rewrites `replays.events` to drop pre-T0 entries would reclaim space.
 
 Don't build these preemptively.
+
+## Debrief Voice Room (Stage 1)
+
+Standalone self-hosted voice room inside `planner.tacticalshift.ru` (no replay syncing yet — Stage 1 validates LiveKit audio quality, connectivity, and moderation before adding admin-driven replay sync).
+
+- **Media server on Selectel (`slotbot-msk`):** `livekit-server` systemd unit (`livekit.service`, CPU/RAM capped) configured via `/etc/livekit.yaml` (`port: 7880` loopback signaling, `rtc.udp_port: 7882`, `rtc.tcp_port: 7881`, embedded `turn.udp_port: 3478`). UFW allows `7882/udp`, `7881/tcp`, `3478/udp` (keeps `7880/tcp` closed).
+- **Caddy proxy:** `planner.tacticalshift.ru` routes `/rtc*` to `127.0.0.1:7880` before the `:3003` Next.js fallback.
+- **Auth & Env (`/etc/ts-ops-planner.env`):** Reads TS Hub's shared `ts_auth` HS256 cookie (`TS_AUTH_SECRET`, `HUB_ADMIN_IDS`, optional `HUB_ADMIN_ROLES`) via `web/src/lib/auth.ts`. Only TS Hub admins see **Debrief mode** in the `•••` menu and can create/moderate/end rooms. Guests without `ts_auth` join via a nickname prompt (`ts_debrief_guest` cookie tracks identity for kicks/mutes). LiveKit keys live in `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_HTTP_URL`, `LIVEKIT_PUBLIC_URL`.
+- **API routes (`web/src/app/api/debrief/`):**
+  - `GET /api/debrief/me` — returns `{ configured, viewer }`.
+  - `POST /api/debrief` — admin-only; creates a LiveKit room (`debrief-<CODE>`, 6-char code) and mints host token.
+  - `GET /api/debrief/[code]` — returns `{ code, hostName, participantCount, viewer }` or 404.
+  - `POST /api/debrief/[code]/join` — verifies room, checks `kickedIds`/`mutedIds`, mints participant token (`canPublish: false` if hard-muted).
+  - `POST /api/debrief/[code]/moderate` — admin-only; `{ action: "mute" | "unmute" | "kick" | "end", targetIdentity }`. Hard-mute revokes `canPublish`, mutes active audio tracks, and persists in room metadata; kick bans from the room.

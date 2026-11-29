@@ -10,7 +10,10 @@
   },
   "dependencies": {
     "@types/three": "^0.184.1",
+    "jose": "^6.2.18",
     "leaflet": "^1.9.4",
+    "livekit-client": "^2.25.0",
+    "livekit-server-sdk": "^2.20.1",
     "next": "^16.4.0",
     "postgres": "^3.4.9",
     "react": "19.2.4",

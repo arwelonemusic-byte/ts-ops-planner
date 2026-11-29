@@ -1186,6 +1186,7 @@ export default function MapClient({
   satLayer = false,
   onToggleSat,
   showControls = false,
+  rightOffset = false,
 }: {
   mapConfig: MapConfig;
   /** Global web-only marker-label text color. "black" reads on light terrain;
@@ -1271,6 +1272,8 @@ export default function MapClient({
   onToggleSat?: () => void;
   /** The HUD cluster without a 3D button (the read-only embed has no 3D view). */
   showControls?: boolean;
+  /** Shift top-right controls left when the right-side Debrief panel is open. */
+  rightOffset?: boolean;
 }) {
   const selectedMarker = markers.find((m) => m.selected) ?? null;
   const [zoom, setZoom] = useState<number>(-4);
@@ -1643,6 +1646,7 @@ export default function MapClient({
         satLayer={satLayer}
         onToggleSat={onToggleSat}
         alwaysShown={showControls}
+        rightOffset={rightOffset}
       />
     )}
     </div>
