@@ -1,8 +1,9 @@
 import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
 
+export const DEBRIEF_ROOM_CODE = "MAIN";
+export const DEBRIEF_ROOM_NAME = "debrief-main";
+
 export interface DebriefRoomMeta {
-  hostDiscordId: string;
-  hostName: string;
   createdAt: number;
   kickedIds: string[];
   mutedIds: string[];
@@ -12,17 +13,6 @@ export interface DebriefParticipantMeta {
   role: "host" | "guest";
   avatarUrl: string | null;
   hardMuted: boolean;
-}
-
-const CODE_RE = /^[A-Z0-9]{4,12}$/;
-
-export function normalizeDebriefCode(raw: string): string | null {
-  const code = raw.trim().toUpperCase();
-  return CODE_RE.test(code) ? code : null;
-}
-
-export function roomNameForCode(code: string): string {
-  return `debrief-${code.toUpperCase()}`;
 }
 
 export function isLiveKitConfigured(): boolean {
@@ -55,8 +45,6 @@ export function getRoomService(): RoomServiceClient {
 export function parseRoomMeta(raw: string | undefined): DebriefRoomMeta {
   if (!raw) {
     return {
-      hostDiscordId: "",
-      hostName: "Admin",
       createdAt: 0,
       kickedIds: [],
       mutedIds: [],
@@ -65,8 +53,6 @@ export function parseRoomMeta(raw: string | undefined): DebriefRoomMeta {
   try {
     const parsed = JSON.parse(raw) as Partial<DebriefRoomMeta>;
     return {
-      hostDiscordId: String(parsed.hostDiscordId ?? ""),
-      hostName: String(parsed.hostName ?? "Admin"),
       createdAt: Number(parsed.createdAt ?? 0),
       kickedIds: Array.isArray(parsed.kickedIds)
         ? parsed.kickedIds.map(String)
@@ -77,8 +63,6 @@ export function parseRoomMeta(raw: string | undefined): DebriefRoomMeta {
     };
   } catch {
     return {
-      hostDiscordId: "",
-      hostName: "Admin",
       createdAt: 0,
       kickedIds: [],
       mutedIds: [],

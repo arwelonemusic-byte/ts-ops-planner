@@ -2,22 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { getViewer } from "@/lib/auth";
 import {
   createDebriefToken,
+  DEBRIEF_ROOM_CODE,
+  DEBRIEF_ROOM_NAME,
   getPublicLiveKitUrl,
   getRoomService,
   isDevMockDebrief,
   isLiveKitConfigured,
-  normalizeDebriefCode,
+  parseParticipantMeta,
   parseRoomMeta,
-  roomNameForCode,
+  type DebriefRoomMeta,
 } from "@/lib/livekitServer";
 
 const GUEST_COOKIE = "ts_debrief_guest";
 const GUEST_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ code: string }> },
-) {
+export async function POST(req: NextRequest) {
   const devMock = isDevMockDebrief();
   if (!isLiveKitConfigured() && !devMock) {
     return NextResponse.json(
@@ -26,44 +25,34 @@ export async function POST(
     );
   }
 
-  const { code: rawCode } = await context.params;
-  const code = normalizeDebriefCode(rawCode);
-  if (!code) {
-    return NextResponse.json(
-      { error: "invalid_code" },
-      { status: 400 },
-    );
-  }
+  const viewer = await getViewer();
 
   if (devMock) {
-    const viewer = await getViewer();
     return NextResponse.json(
       {
-        code,
+        code: DEBRIEF_ROOM_CODE,
         url: "mock://local",
         token: "mock",
         identity: viewer ? `discord:${viewer.discordId}` : "guest:dev",
-        isHost: Boolean(viewer?.isAdmin),
+        isHost: Boolean(viewer?.canHost),
         hardMuted: false,
+        hasOtherHost: false,
         mock: true,
       },
       { headers: { "Cache-Control": "no-store" } },
     );
   }
 
-  const roomName = roomNameForCode(code);
   const roomService = getRoomService();
-  const rooms = await roomService.listRooms([roomName]);
-  const room = rooms[0];
-  if (!room) {
-    return NextResponse.json(
-      { error: "not_found" },
-      { status: 404 },
-    );
-  }
-
-  const meta = parseRoomMeta(room.metadata);
-  const viewer = await getViewer();
+  const rooms = await roomService.listRooms([DEBRIEF_ROOM_NAME]);
+  const room = rooms[0] ?? null;
+  const participants = room
+    ? await roomService.listParticipants(DEBRIEF_ROOM_NAME).catch(() => [])
+    : [];
+  const memberCount = participants.filter((p) =>
+    p.identity.startsWith("discord:"),
+  ).length;
+  const meta = parseRoomMeta(room?.metadata);
 
   let identity: string;
   let name: string;
@@ -72,11 +61,30 @@ export async function POST(
   let newGuestCookieId: string | null = null;
 
   if (viewer) {
+    if (!room) {
+      const initialMeta: DebriefRoomMeta = {
+        createdAt: Date.now(),
+        kickedIds: [],
+        mutedIds: [],
+      };
+      await roomService.createRoom({
+        name: DEBRIEF_ROOM_NAME,
+        emptyTimeout: 180,
+        maxParticipants: 60,
+        metadata: JSON.stringify(initialMeta),
+      });
+    }
     identity = `discord:${viewer.discordId}`;
     name = viewer.displayName;
     avatarUrl = viewer.avatarUrl;
-    isHost = viewer.isAdmin;
+    isHost = viewer.canHost;
   } else {
+    if (!room || memberCount === 0) {
+      return NextResponse.json(
+        { error: "members_required" },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     let body: { nickname?: unknown } = {};
     try {
       body = (await req.json()) as { nickname?: unknown };
@@ -111,8 +119,13 @@ export async function POST(
   }
 
   const hardMuted = !isHost && meta.mutedIds.includes(identity);
+  const hasOtherHost = participants.some(
+    (p) =>
+      p.identity !== identity &&
+      parseParticipantMeta(p.metadata).role === "host",
+  );
   const token = await createDebriefToken({
-    roomName,
+    roomName: DEBRIEF_ROOM_NAME,
     identity,
     name,
     isHost,
@@ -122,16 +135,15 @@ export async function POST(
 
   const res = NextResponse.json(
     {
-      code,
+      code: DEBRIEF_ROOM_CODE,
       url: getPublicLiveKitUrl(),
       token,
       identity,
       isHost,
       hardMuted,
+      hasOtherHost,
     },
-    {
-      headers: { "Cache-Control": "no-store" },
-    },
+    { headers: { "Cache-Control": "no-store" } },
   );
 
   if (newGuestCookieId) {

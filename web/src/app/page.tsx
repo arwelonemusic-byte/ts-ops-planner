@@ -86,8 +86,8 @@ import { ReplayEventLog } from "@/components/ReplayEventLog";
 import { DebriefJoinModal } from "@/components/DebriefJoinModal";
 import { DebriefPanel } from "@/components/DebriefPanel";
 import {
-  createDebriefRoom,
   fetchDebriefMe,
+  joinDebriefRoom,
   type DebriefCameraState,
   type DebriefPointer,
   type DebriefSession,
@@ -517,17 +517,30 @@ export default function Page() {
   const [debriefConfigured, setDebriefConfigured] = useState(false);
   const [debriefViewer, setDebriefViewer] = useState<DebriefViewer | null>(null);
   const [debriefSession, setDebriefSession] = useState<DebriefSession | null>(null);
-  const [debriefJoinCode, setDebriefJoinCode] = useState<string | null>(null);
+  const debriefSessionRef = useRef(debriefSession);
+  debriefSessionRef.current = debriefSession;
+  const [debriefJoinOpen, setDebriefJoinOpen] = useState(false);
   const [debriefBusy, setDebriefBusy] = useState(false);
   const [debriefToast, setDebriefToast] = useState<string | null>(null);
   const debriefToastTimerRef = useRef<number | null>(null);
 
   const [debriefSyncEnabled, setDebriefSyncEnabled] = useState(false);
+  const [debriefSyncDriverId, setDebriefSyncDriverId] = useState<string | null>(null);
+  const debriefSyncDriverIdRef = useRef<string | null>(debriefSyncDriverId);
+  debriefSyncDriverIdRef.current = debriefSyncDriverId;
   const [debriefSyncHostName, setDebriefSyncHostName] = useState("");
   const [debriefPointer, setDebriefPointer] = useState<DebriefPointer | null>(null);
 
+  const isSyncDriver = Boolean(
+    debriefSession?.isHost &&
+      debriefSyncEnabled &&
+      debriefSyncDriverId === debriefSession.identity,
+  );
+  const isSyncDriverRef = useRef(isSyncDriver);
+  isSyncDriverRef.current = isSyncDriver;
+
   const isSyncedFollower = Boolean(
-    debriefSession && !debriefSession.isHost && debriefSyncEnabled,
+    debriefSession && debriefSyncEnabled && !isSyncDriver,
   );
   const isSyncedFollowerRef = useRef(isSyncedFollower);
   isSyncedFollowerRef.current = isSyncedFollower;
@@ -543,6 +556,7 @@ export default function Page() {
   const lastMapPointRef = useRef<ClickPoint | null>(null);
   const [ctrlPointerActive, setCtrlPointerActive] = useState(false);
   const replayLoadingCodeRef = useRef<string | null>(null);
+  const debriefAutoLoadLatestRef = useRef(false);
 
   const showDebriefToast = useCallback((msg: string) => {
     setDebriefToast(msg);
@@ -555,43 +569,62 @@ export default function Page() {
     }, 3200);
   }, []);
 
-  const buildDebriefUrl = useCallback((code: string) => {
-    const url = new URL(window.location.href);
-    url.searchParams.set("debrief", code);
-    return url.toString();
+  const buildDebriefUrl = useCallback(() => {
+    return `${window.location.origin}/debrief`;
   }, []);
 
-  const setDebriefQueryParam = useCallback((code: string | null) => {
+  const setDebriefPath = useCallback((active: boolean) => {
     const url = new URL(window.location.href);
-    if (code) url.searchParams.set("debrief", code);
-    else url.searchParams.delete("debrief");
-    window.history.replaceState(null, "", url.toString());
+    url.searchParams.delete("debrief");
+    if (active) {
+      if (url.pathname !== "/debrief") {
+        url.pathname = "/debrief";
+        window.history.replaceState(null, "", url.toString());
+      }
+    } else if (url.pathname === "/debrief") {
+      url.pathname = "/";
+      window.history.replaceState(null, "", url.toString());
+    }
   }, []);
 
-  const copyDebriefLink = useCallback(
-    (code: string) => {
-      const link = buildDebriefUrl(code);
-      navigator.clipboard?.writeText(link).catch(() => {});
-      showDebriefToast(t("debrief.toast.copied"));
-    },
-    [buildDebriefUrl, showDebriefToast, t],
-  );
+  const copyDebriefLink = useCallback(() => {
+    const link = buildDebriefUrl();
+    navigator.clipboard?.writeText(link).catch(() => {});
+    showDebriefToast(t("debrief.toast.copied"));
+  }, [buildDebriefUrl, showDebriefToast, t]);
 
   async function handleStartDebrief() {
     setMenuOpen(false);
     if (debriefSession) {
-      copyDebriefLink(debriefSession.code);
+      copyDebriefLink();
+      return;
+    }
+    if (!debriefViewer?.canHost) {
+      setDebriefJoinOpen(true);
       return;
     }
     if (debriefBusy) return;
     setDebriefBusy(true);
     try {
-      const session = await createDebriefRoom();
-      setDebriefSyncEnabled(mode === "replay");
-      setDebriefSyncHostName(debriefViewer?.displayName ?? "Admin");
+      const res = await joinDebriefRoom();
+      if (!res.session) {
+        showDebriefToast(t("debrief.toast.createFailed"));
+        return;
+      }
+      const session = res.session;
+      if (session.isHost && !session.hasOtherHost && mode === "replay") {
+        setDebriefSyncEnabled(true);
+        setDebriefSyncDriverId(session.identity);
+        debriefSyncDriverIdRef.current = session.identity;
+        setDebriefSyncHostName(debriefViewer.displayName ?? "Admin");
+      } else {
+        setDebriefSyncEnabled(false);
+        setDebriefSyncDriverId(null);
+        debriefSyncDriverIdRef.current = null;
+      }
       setDebriefSession(session);
-      setDebriefQueryParam(session.code);
-      copyDebriefLink(session.code);
+      setDebriefPath(true);
+      copyDebriefLink();
     } catch {
       showDebriefToast(t("debrief.toast.createFailed"));
     } finally {
@@ -600,17 +633,28 @@ export default function Page() {
   }
 
   function handleDebriefJoined(session: DebriefSession) {
-    setDebriefJoinCode(null);
-    setDebriefSyncEnabled(false);
+    setDebriefJoinOpen(false);
     setDebriefPointer(null);
+    if (session.isHost && !session.hasOtherHost && mode === "replay") {
+      setDebriefSyncEnabled(true);
+      setDebriefSyncDriverId(session.identity);
+      debriefSyncDriverIdRef.current = session.identity;
+      setDebriefSyncHostName(debriefViewer?.displayName ?? "Admin");
+    } else {
+      setDebriefSyncEnabled(false);
+      setDebriefSyncDriverId(null);
+      debriefSyncDriverIdRef.current = null;
+    }
     setDebriefSession(session);
-    setDebriefQueryParam(session.code);
+    setDebriefPath(true);
   }
 
   const handleDebriefLeave = useCallback(
     (reasonMessage?: string) => {
       setDebriefSession(null);
       setDebriefSyncEnabled(false);
+      setDebriefSyncDriverId(null);
+      debriefSyncDriverIdRef.current = null;
       setDebriefSyncHostName("");
       setDebriefPointer(null);
       pendingSyncStateRef.current = null;
@@ -619,12 +663,12 @@ export default function Page() {
         window.clearTimeout(hostDropTimerRef.current);
         hostDropTimerRef.current = null;
       }
-      setDebriefQueryParam(null);
+      setDebriefPath(false);
       if (reasonMessage) {
         showDebriefToast(reasonMessage);
       }
     },
-    [setDebriefQueryParam, showDebriefToast],
+    [setDebriefPath, showDebriefToast],
   );
 
   // Hydrate from localStorage once on mount.
@@ -774,7 +818,7 @@ export default function Page() {
       // Ctrl before clicking, onKeyUp reverts.
       if (e.key === "Control" || e.key === "Meta") {
         if (
-          !(debriefSession?.isHost && debriefSyncEnabled) &&
+          !isSyncDriver &&
           tool !== "line" &&
           !selectedId &&
           !selectedLineId &&
@@ -840,7 +884,7 @@ export default function Page() {
       window.removeEventListener("blur", onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftPoints.length, selectedId, selectedLineId, rulerStart, rulerEnd, tool, quickLineFromTool, mode, debriefSession, debriefSyncEnabled]);
+  }, [draftPoints.length, selectedId, selectedLineId, rulerStart, rulerEnd, tool, quickLineFromTool, mode, isSyncDriver]);
 
   const selected = selectedId
     ? (markers.find((m) => m.id === selectedId) ?? null)
@@ -1121,7 +1165,7 @@ export default function Page() {
 
   function handleMapMouseMove(p: ClickPoint) {
     lastMapPointRef.current = p;
-    if (debriefSession?.isHost && debriefSyncEnabled && ctrlHeldRef.current) {
+    if (isSyncDriver && ctrlHeldRef.current) {
       setDebriefPointer(p);
       const now = performance.now();
       if (now - lastPointerSendRef.current >= 40) {
@@ -1877,7 +1921,7 @@ export default function Page() {
       // Date.now() so re-clicking the same entry still re-flies.
       key: Date.now(),
     });
-    if (debriefSession?.isHost && debriefSyncEnabled) {
+    if (isSyncDriver) {
       syncSenderRef.current?.sendState(buildSyncSnapshot(true, seekLocalT));
     }
   }
@@ -1941,6 +1985,7 @@ export default function Page() {
   const buildSyncSnapshot = useCallback(
     (enabledOverride?: boolean, timeOverride?: number): DebriefSyncState => ({
       syncEnabled: enabledOverride ?? debriefSyncEnabled,
+      hostIdentity: debriefSession?.identity ?? "",
       hostName: debriefViewer?.displayName ?? "Admin",
       mode,
       replayCode: replay?.code ?? null,
@@ -1959,6 +2004,7 @@ export default function Page() {
     }),
     [
       debriefSyncEnabled,
+      debriefSession,
       debriefViewer,
       mode,
       replay,
@@ -1980,14 +2026,21 @@ export default function Page() {
 
   function handleToggleDebriefSync(next: boolean) {
     setDebriefSyncEnabled(next);
-    if (!next) {
+    if (next) {
+      const id = debriefSession?.identity ?? null;
+      setDebriefSyncDriverId(id);
+      debriefSyncDriverIdRef.current = id;
+      setDebriefSyncHostName(debriefViewer?.displayName ?? "Admin");
+    } else {
+      setDebriefSyncDriverId(null);
+      debriefSyncDriverIdRef.current = null;
       setDebriefPointer(null);
     }
     syncSenderRef.current?.sendState(buildSyncSnapshot(next));
   }
 
   function handleMapCameraChange(cam: DebriefCameraState, final: boolean) {
-    if (!debriefSession?.isHost || !debriefSyncEnabled) return;
+    if (!isSyncDriver) return;
     const now = performance.now();
     if (!final && now - lastCameraSendRef.current < 60) return;
     lastCameraSendRef.current = now;
@@ -2080,18 +2133,37 @@ export default function Page() {
   const handleReceiveSyncPacket = useCallback(
     (packet: DebriefSyncPacket, senderIdentity: string) => {
       if (packet.type === "sync-request") {
+        if (!isSyncDriverRef.current) return;
         const snap = buildSyncSnapshotRef.current();
         if (snap.syncEnabled) {
           syncSenderRef.current?.sendState(snap, [senderIdentity]);
         }
         return;
       }
+      if (senderIdentity === debriefSessionRef.current?.identity) return;
       if (packet.type === "sync-state") {
-        applyRemoteSyncStateRef.current(packet.state);
+        if (packet.state.syncEnabled) {
+          setDebriefSyncDriverId(senderIdentity);
+          debriefSyncDriverIdRef.current = senderIdentity;
+          applyRemoteSyncStateRef.current(packet.state);
+        } else if (
+          !debriefSyncDriverIdRef.current ||
+          debriefSyncDriverIdRef.current === senderIdentity
+        ) {
+          setDebriefSyncDriverId(null);
+          debriefSyncDriverIdRef.current = null;
+          applyRemoteSyncStateRef.current(packet.state);
+        }
+        return;
+      }
+      if (
+        !isSyncedFollowerRef.current ||
+        (debriefSyncDriverIdRef.current &&
+          debriefSyncDriverIdRef.current !== senderIdentity)
+      ) {
         return;
       }
       if (packet.type === "sync-camera") {
-        if (!isSyncedFollowerRef.current) return;
         const api = view3DRef.current ? mapApi3d.current : mapApi2d.current;
         if (api?.setView) {
           api.setView(packet.camera, false);
@@ -2102,34 +2174,42 @@ export default function Page() {
         return;
       }
       if (packet.type === "sync-pointer") {
-        if (!isSyncedFollowerRef.current) return;
         setDebriefPointer(packet.pointer);
       }
     },
     [],
   );
 
-  const handleHostPresenceChange = useCallback((hostPresent: boolean) => {
-    if (hostDropTimerRef.current) {
-      window.clearTimeout(hostDropTimerRef.current);
-      hostDropTimerRef.current = null;
-    }
-    if (!hostPresent && isSyncedFollowerRef.current) {
-      hostDropTimerRef.current = window.setTimeout(() => {
+  const handlePresentHostsChange = useCallback(
+    (hostIdentities: Set<string>) => {
+      if (hostDropTimerRef.current) {
+        window.clearTimeout(hostDropTimerRef.current);
         hostDropTimerRef.current = null;
-        setDebriefSyncEnabled(false);
-        setDebriefPointer(null);
-      }, 5000);
-    }
-  }, []);
+      }
+      const driverId = debriefSyncDriverIdRef.current;
+      if (
+        isSyncedFollowerRef.current &&
+        driverId &&
+        !hostIdentities.has(driverId)
+      ) {
+        hostDropTimerRef.current = window.setTimeout(() => {
+          hostDropTimerRef.current = null;
+          setDebriefSyncEnabled(false);
+          setDebriefSyncDriverId(null);
+          debriefSyncDriverIdRef.current = null;
+          setDebriefPointer(null);
+        }, 5000);
+      }
+    },
+    [],
+  );
 
   // Broadcast discrete state changes from host whenever sync is active.
   useEffect(() => {
-    if (!debriefSession?.isHost || !debriefSyncEnabled) return;
+    if (!isSyncDriver) return;
     syncSenderRef.current?.sendState(buildSyncSnapshotRef.current());
   }, [
-    debriefSession,
-    debriefSyncEnabled,
+    isSyncDriver,
     mode,
     replay?.code,
     playbackPlaying,
@@ -2145,17 +2225,16 @@ export default function Page() {
 
   // Periodic 2s playback clock heartbeat from host while playing.
   useEffect(() => {
-    if (!debriefSession?.isHost || !debriefSyncEnabled || !playbackPlaying) return;
+    if (!isSyncDriver || !playbackPlaying) return;
     const id = window.setInterval(() => {
       syncSenderRef.current?.sendState(buildSyncSnapshotRef.current());
     }, 2000);
     return () => window.clearInterval(id);
-  }, [debriefSession, debriefSyncEnabled, playbackPlaying]);
+  }, [isSyncDriver, playbackPlaying]);
 
   // Track Ctrl key for live host map pointer.
   useEffect(() => {
-    const isHostSynced = Boolean(debriefSession?.isHost && debriefSyncEnabled);
-    if (!isHostSynced) {
+    if (!isSyncDriver) {
       ctrlHeldRef.current = false;
       setCtrlPointerActive(false);
       setDebriefPointer(null);
@@ -2189,7 +2268,7 @@ export default function Page() {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", clearPointer);
     };
-  }, [debriefSession, debriefSyncEnabled]);
+  }, [isSyncDriver]);
 
   // Apply any deferred camera sync after returning from 3D to 2D.
   useEffect(() => {
@@ -2202,7 +2281,7 @@ export default function Page() {
     }
   }, [view3D]);
 
-  // Fetch debrief capability & shared TS Hub login status, plus inspect ?debrief=CODE.
+  // Fetch debrief capability & shared TS Hub login status, plus auto-open /debrief.
   useEffect(() => {
     let cancelled = false;
     fetchDebriefMe().then((res) => {
@@ -2212,20 +2291,24 @@ export default function Page() {
     });
     if (typeof window !== "undefined") {
       const searchParams = new URLSearchParams(window.location.search);
-      const code = searchParams
+      const mockParam = searchParams
         .get("debrief")
         ?.trim()
         .toUpperCase();
-      if (process.env.NODE_ENV !== "production" && code === "MOCK") {
+      if (process.env.NODE_ENV !== "production" && mockParam === "MOCK") {
         const isGuestMock = searchParams.get("role") === "guest";
         if (isGuestMock && searchParams.get("sync") === "1") {
           setDebriefSyncEnabled(true);
+          setDebriefSyncDriverId("discord:dev-admin");
+          debriefSyncDriverIdRef.current = "discord:dev-admin";
           setDebriefSyncHostName("VonScheer");
         } else if (!isGuestMock && searchParams.has("replay")) {
           setDebriefSyncEnabled(true);
+          setDebriefSyncDriverId("discord:dev-admin");
+          debriefSyncDriverIdRef.current = "discord:dev-admin";
         }
         setDebriefSession({
-          code: "MOCK",
+          code: "MAIN",
           url: "mock://local",
           token: "mock",
           identity: isGuestMock ? "guest:dev-mock" : "discord:dev-admin",
@@ -2233,14 +2316,49 @@ export default function Page() {
           hardMuted: false,
           mock: true,
         });
-      } else if (code && /^[A-Z0-9]{4,12}$/.test(code)) {
-        setDebriefJoinCode(code);
+      } else if (window.location.pathname === "/debrief") {
+        setDebriefJoinOpen(true);
+        if (
+          !searchParams.has("replay") &&
+          !searchParams.has("plan") &&
+          !searchParams.has("mission")
+        ) {
+          switchMode("replay");
+          debriefAutoLoadLatestRef.current = true;
+        }
       }
     }
     return () => {
       cancelled = true;
     };
+    // switchMode is stable on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // When landing directly on /debrief with no active sync, auto-load the newest
+  // replay if one finished recently (within 6 hours).
+  useEffect(() => {
+    if (
+      !debriefAutoLoadLatestRef.current ||
+      mode !== "replay" ||
+      replay ||
+      replayLoading ||
+      pendingSyncStateRef.current ||
+      !recentReplays ||
+      recentReplays.length === 0
+    ) {
+      return;
+    }
+    debriefAutoLoadLatestRef.current = false;
+    const newest = recentReplays[0];
+    const ageMs = Date.now() - Date.parse(newest.created_at);
+    if (Number.isFinite(ageMs) && ageMs <= 6 * 60 * 60 * 1000) {
+      setReplayCodeInput(newest.code);
+      void handleLoadReplay(newest.code);
+    }
+    // handleLoadReplay depends on replay state; triggers safely on recentReplays arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recentReplays, mode, replay, replayLoading]);
 
   // Auto-load on mount when ?replay=CODE is in the URL. Switches into
   // replay mode at the same time. Runs once — and crucially, sets
@@ -2973,7 +3091,7 @@ export default function Page() {
                 disabled={isSyncedFollower}
                 onCommit={(v) => {
                   setPlaybackTime(v);
-                  if (debriefSession?.isHost && debriefSyncEnabled) {
+                  if (isSyncDriver) {
                     syncSenderRef.current?.sendState(buildSyncSnapshot(true, v));
                   }
                 }}
@@ -2992,7 +3110,7 @@ export default function Page() {
                 onClick={() => {
                   const next = Math.max(0, playbackTime - 10_000);
                   setPlaybackTime(next);
-                  if (debriefSession?.isHost && debriefSyncEnabled) {
+                  if (isSyncDriver) {
                     syncSenderRef.current?.sendState(buildSyncSnapshot(true, next));
                   }
                 }}
@@ -3004,7 +3122,7 @@ export default function Page() {
                 onClick={() => {
                   const next = Math.min(replayIdx.durationMs, playbackTime + 10_000);
                   setPlaybackTime(next);
-                  if (debriefSession?.isHost && debriefSyncEnabled) {
+                  if (isSyncDriver) {
                     syncSenderRef.current?.sendState(buildSyncSnapshot(true, next));
                   }
                 }}
@@ -3024,7 +3142,7 @@ export default function Page() {
               const v = Number(e.target.value);
               if (Number.isFinite(v)) {
                 setPlaybackTime(v);
-                if (debriefSession?.isHost && debriefSyncEnabled) {
+                if (isSyncDriver) {
                   const now = performance.now();
                   if (now - lastSeekSendRef.current >= 100) {
                     lastSeekSendRef.current = now;
@@ -3034,7 +3152,7 @@ export default function Page() {
               }
             }}
             onPointerUp={(e) => {
-              if (debriefSession?.isHost && debriefSyncEnabled) {
+              if (isSyncDriver) {
                 const v = Number(e.currentTarget.value);
                 if (Number.isFinite(v)) {
                   syncSenderRef.current?.sendState(buildSyncSnapshot(true, v));
@@ -3529,7 +3647,7 @@ export default function Page() {
                   currentMapKey={mode === "replay" ? effectiveMapConfig.key : mapKey}
                   currentMode={mode}
                   isReplayMode={mode === "replay"}
-                  showDebrief={debriefConfigured && Boolean(debriefViewer?.isAdmin)}
+                  showDebrief={debriefConfigured}
                   debriefActive={!!debriefSession}
                   onDebrief={handleStartDebrief}
                 />
@@ -3560,22 +3678,28 @@ export default function Page() {
                 >
                   {t("debrief.sync.toggle")}
                 </div>
-                {debriefSyncEnabled && (
+                {isSyncDriver ? (
                   <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
                     {t("debrief.sync.ctrlHint")}
                   </div>
-                )}
+                ) : debriefSyncEnabled ? (
+                  <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
+                    {t("debrief.sync.takeControl", {
+                      host: debriefSyncHostName || "Admin",
+                    })}
+                  </div>
+                ) : null}
               </div>
             </div>
             <Toggle
-              checked={debriefSyncEnabled}
+              checked={isSyncDriver}
               onChange={handleToggleDebriefSync}
               ariaLabel={t("debrief.sync.toggle")}
             />
           </div>
         )}
 
-        {isSyncedFollower && (
+        {isSyncedFollower && !debriefSession?.isHost && (
           <div className="hidden md:flex pointer-events-auto bg-[#202427] border border-[#f4db50]/40 rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] items-start gap-2.5 shrink-0">
             <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1.5 shrink-0" />
             <div className="min-w-0 flex-1">
@@ -3748,22 +3872,31 @@ export default function Page() {
                       debriefSyncEnabled ? "bg-[#f4db50] animate-pulse" : "bg-white/25"
                     }`}
                   />
-                  <span
-                    className={`text-[12px] font-medium truncate ${
-                      debriefSyncEnabled ? "text-[#f4db50]" : "text-white"
-                    }`}
-                  >
-                    {t("debrief.sync.toggle")}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`text-[12px] font-medium truncate ${
+                        debriefSyncEnabled ? "text-[#f4db50]" : "text-white"
+                      }`}
+                    >
+                      {t("debrief.sync.toggle")}
+                    </div>
+                    {debriefSyncEnabled && !isSyncDriver && (
+                      <div className="text-[11px] text-white/60 truncate">
+                        {t("debrief.sync.takeControl", {
+                          host: debriefSyncHostName || "Admin",
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <Toggle
-                  checked={debriefSyncEnabled}
+                  checked={isSyncDriver}
                   onChange={handleToggleDebriefSync}
                   ariaLabel={t("debrief.sync.toggle")}
                 />
               </div>
             )}
-            {isSyncedFollower && (
+            {isSyncedFollower && !debriefSession?.isHost && (
               <div className="rounded-[8px] bg-[#14181a] border border-[#f4db50]/40 px-3 py-2 flex items-start gap-2">
                 <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1 shrink-0" />
                 <div className="min-w-0 flex-1">
@@ -3820,13 +3953,12 @@ export default function Page() {
 
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
 
-      {debriefJoinCode && !debriefSession && (
+      {debriefJoinOpen && !debriefSession && (
         <DebriefJoinModal
-          code={debriefJoinCode}
           onJoined={handleDebriefJoined}
           onClose={() => {
-            setDebriefJoinCode(null);
-            setDebriefQueryParam(null);
+            setDebriefJoinOpen(false);
+            setDebriefPath(false);
           }}
         />
       )}
@@ -3834,16 +3966,16 @@ export default function Page() {
       {debriefSession && (
         <DebriefPanel
           session={debriefSession}
-          onCopyLink={() => copyDebriefLink(debriefSession.code)}
+          onCopyLink={copyDebriefLink}
           onLeave={handleDebriefLeave}
           onSyncSenderReady={(sender) => {
             syncSenderRef.current = sender;
-            if (sender && debriefSession.isHost && debriefSyncEnabled) {
+            if (sender && isSyncDriverRef.current) {
               sender.sendState(buildSyncSnapshotRef.current());
             }
           }}
           onReceiveSyncPacket={handleReceiveSyncPacket}
-          onHostPresenceChange={handleHostPresenceChange}
+          onPresentHostsChange={handlePresentHostsChange}
         />
       )}
 

@@ -16,6 +16,8 @@ export interface DebriefViewer {
   displayName: string;
   avatarUrl: string | null;
   isAdmin: boolean;
+  isEventAdmin: boolean;
+  canHost: boolean;
 }
 
 const roleKey = (r: string) => r.toLowerCase().replace(/[\s_-]+/g, "");
@@ -25,12 +27,17 @@ const parseList = (v: string | undefined) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
-function checkIsAdmin(userId: string, roles: string[]): boolean {
-  const adminIds = parseList(process.env.HUB_ADMIN_IDS);
-  if (adminIds.includes(userId)) return true;
-  const adminRoles = parseList(process.env.HUB_ADMIN_ROLES);
-  if (adminRoles.length === 0) return false;
-  return roles.some((r) => adminRoles.some((t) => roleKey(t) === roleKey(r)));
+function matchesList(
+  userId: string,
+  roles: string[],
+  idsEnv: string | undefined,
+  rolesEnv: string | undefined,
+): boolean {
+  const ids = parseList(idsEnv);
+  if (ids.includes(userId)) return true;
+  const targetRoles = parseList(rolesEnv);
+  if (targetRoles.length === 0) return false;
+  return roles.some((r) => targetRoles.some((t) => roleKey(t) === roleKey(r)));
 }
 
 /**
@@ -46,6 +53,8 @@ export async function getViewer(): Promise<DebriefViewer | null> {
         displayName: "Dev Admin",
         avatarUrl: null,
         isAdmin: true,
+        isEventAdmin: true,
+        canHost: true,
       };
     }
     return null;
@@ -59,17 +68,43 @@ export async function getViewer(): Promise<DebriefViewer | null> {
     const { payload } = await jwtVerify(token, secret);
     const s = payload as unknown as SessionPayload;
     if (!s?.userId) return null;
+    const userId = String(s.userId);
     const roles = Array.isArray(s.roles) ? s.roles.map(String) : [];
     const displayName = String(s.displayName || s.username || s.userId);
     const avatarUrl = s.avatar
-      ? `https://cdn.discordapp.com/avatars/${s.userId}/${s.avatar}.png?size=64`
+      ? `https://cdn.discordapp.com/avatars/${userId}/${s.avatar}.png?size=64`
       : null;
 
+    const isAdmin = matchesList(
+      userId,
+      roles,
+      process.env.HUB_ADMIN_IDS,
+      process.env.HUB_ADMIN_ROLES,
+    );
+    const isEventAdmin =
+      isAdmin ||
+      matchesList(
+        userId,
+        roles,
+        process.env.HUB_EVENT_ADMIN_IDS,
+        process.env.HUB_EVENT_ADMIN_ROLES,
+      );
+    const canHost =
+      isEventAdmin ||
+      matchesList(
+        userId,
+        roles,
+        process.env.DEBRIEF_HOST_IDS,
+        process.env.DEBRIEF_HOST_ROLES,
+      );
+
     return {
-      discordId: String(s.userId),
+      discordId: userId,
       displayName,
       avatarUrl,
-      isAdmin: checkIsAdmin(String(s.userId), roles),
+      isAdmin,
+      isEventAdmin,
+      canHost,
     };
   } catch {
     return null;

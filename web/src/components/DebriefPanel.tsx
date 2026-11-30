@@ -227,7 +227,7 @@ export function DebriefPanel({
   onLeave,
   onSyncSenderReady,
   onReceiveSyncPacket,
-  onHostPresenceChange,
+  onPresentHostsChange,
 }: {
   session: DebriefSession;
   onCopyLink: () => void;
@@ -238,7 +238,7 @@ export function DebriefPanel({
     senderIdentity: string,
     senderName: string,
   ) => void;
-  onHostPresenceChange?: (hostPresent: boolean) => void;
+  onPresentHostsChange?: (hostIdentities: Set<string>) => void;
 }) {
   const { t } = useT();
   const roomRef = useRef<Room | null>(null);
@@ -252,13 +252,13 @@ export function DebriefPanel({
   const onLeaveRef = useRef(onLeave);
   const onSyncSenderReadyRef = useRef(onSyncSenderReady);
   const onReceiveSyncPacketRef = useRef(onReceiveSyncPacket);
-  const onHostPresenceChangeRef = useRef(onHostPresenceChange);
+  const onPresentHostsChangeRef = useRef(onPresentHostsChange);
   useEffect(() => {
     onLeaveRef.current = onLeave;
     onSyncSenderReadyRef.current = onSyncSenderReady;
     onReceiveSyncPacketRef.current = onReceiveSyncPacket;
-    onHostPresenceChangeRef.current = onHostPresenceChange;
-  }, [onLeave, onSyncSenderReady, onReceiveSyncPacket, onHostPresenceChange]);
+    onPresentHostsChangeRef.current = onPresentHostsChange;
+  }, [onLeave, onSyncSenderReady, onReceiveSyncPacket, onPresentHostsChange]);
 
   const isMock = Boolean(session.mock || session.url === "mock://local");
 
@@ -361,6 +361,7 @@ export function DebriefPanel({
       | {
           tabId: string;
           kind: "host-presence";
+          senderIdentity: string;
           present: boolean;
         };
 
@@ -387,9 +388,11 @@ export function DebriefPanel({
       const msg = ev.data;
       if (!msg || msg.tabId === tabId) return;
       if (msg.kind === "host-presence") {
-        if (!session.isHost) {
-          onHostPresenceChangeRef.current?.(Boolean(msg.present));
-        }
+        onPresentHostsChangeRef.current?.(
+          msg.present
+            ? new Set([msg.senderIdentity || "discord:dev-admin"])
+            : new Set(),
+        );
         return;
       }
       if (msg.kind === "sync" && msg.packet && typeof msg.packet.type === "string") {
@@ -417,17 +420,18 @@ export function DebriefPanel({
       channel.postMessage({
         tabId,
         kind: "host-presence",
+        senderIdentity: session.identity,
         present: true,
       } satisfies MockWireMsg);
-    } else {
-      sender.requestSync();
     }
+    sender.requestSync();
 
     const onBeforeUnload = () => {
       if (session.isHost) {
         channel.postMessage({
           tabId,
           kind: "host-presence",
+          senderIdentity: session.identity,
           present: false,
         } satisfies MockWireMsg);
       }
@@ -440,6 +444,7 @@ export function DebriefPanel({
         channel.postMessage({
           tabId,
           kind: "host-presence",
+          senderIdentity: session.identity,
           present: false,
         } satisfies MockWireMsg);
       }
@@ -453,6 +458,13 @@ export function DebriefPanel({
     let cancelled = false;
     intentionalLeaveRef.current = false;
     const audioEls = audioElsRef.current;
+    let guestAloneTimer: number | null = null;
+    const clearGuestTimer = () => {
+      if (guestAloneTimer !== null) {
+        window.clearTimeout(guestAloneTimer);
+        guestAloneTimer = null;
+      }
+    };
 
     const room = new Room({
       adaptiveStream: false,
@@ -484,11 +496,37 @@ export function DebriefPanel({
         setHardMuted(localView.hardMuted);
         setMicMuted(localView.isMicMuted || localView.hardMuted);
       }
-      if (!session.isHost) {
-        const hostPresent = Array.from(room.remoteParticipants.values()).some(
-          (p) => parseMeta(p.metadata).role === "host",
-        );
-        onHostPresenceChangeRef.current?.(hostPresent);
+      const presentHosts = new Set<string>();
+      for (const p of room.remoteParticipants.values()) {
+        if (parseMeta(p.metadata).role === "host") {
+          presentHosts.add(p.identity);
+        }
+      }
+      onPresentHostsChangeRef.current?.(presentHosts);
+
+      // Guests can stay in voice only while at least one Discord member is present (60s grace window).
+      if (
+        session.identity.startsWith("guest:") &&
+        room.state === ConnectionState.Connected
+      ) {
+        const discordMembers = Array.from(room.remoteParticipants.values()).filter(
+          (p) => p.identity.startsWith("discord:"),
+        ).length;
+        if (discordMembers === 0) {
+          if (guestAloneTimer === null) {
+            guestAloneTimer = window.setTimeout(() => {
+              guestAloneTimer = null;
+              if (cancelled || intentionalLeaveRef.current) return;
+              intentionalLeaveRef.current = true;
+              room.disconnect(true).catch(() => {});
+              onLeaveRef.current(t("debrief.notice.noMembers"));
+            }, 60_000);
+          }
+        } else {
+          clearGuestTimer();
+        }
+      } else {
+        clearGuestTimer();
       }
     };
 
@@ -685,9 +723,7 @@ export function DebriefPanel({
           requestSync: () => sendPacket({ type: "sync-request" }, true),
         };
         onSyncSenderReadyRef.current?.(sender);
-        if (!session.isHost) {
-          sender.requestSync();
-        }
+        sender.requestSync();
 
         await room.startAudio().catch(() => {});
         if (!cancelled) {
@@ -726,6 +762,7 @@ export function DebriefPanel({
 
     return () => {
       cancelled = true;
+      clearGuestTimer();
       onSyncSenderReadyRef.current?.(null);
       for (const entry of audioEls.values()) {
         entry.track.detach(entry.el);
@@ -850,7 +887,7 @@ export function DebriefPanel({
     setEnding(true);
     intentionalLeaveRef.current = true;
     try {
-      await moderateDebrief(session.code, "end");
+      await moderateDebrief("end");
     } catch {
       // ignore if already gone
     }
@@ -886,7 +923,7 @@ export function DebriefPanel({
     }
     setBusyIdentity(targetIdentity);
     try {
-      await moderateDebrief(session.code, action, targetIdentity);
+      await moderateDebrief(action, targetIdentity);
     } catch {
       // ignore
     } finally {
@@ -1157,7 +1194,7 @@ export function DebriefPanel({
                     </span>
                   </div>
 
-                  {session.isHost ? (
+                  {session.isHost && !p.isHost ? (
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"

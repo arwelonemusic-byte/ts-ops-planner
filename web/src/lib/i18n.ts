@@ -211,7 +211,10 @@ const EN: Dict = {
   "debrief.join.loading": "Checking debrief room…",
   "debrief.join.notFound": "This debrief room has ended or does not exist.",
   "debrief.join.host": "Host: {host}",
+  "debrief.join.openLobby": "Open debrief",
+  "debrief.join.roomEmpty": "Room empty",
   "debrief.join.count": "{count} in voice",
+  "debrief.join.membersRequired": "Sign in with Discord to open the debrief room. Guests can join once at least one community member is in voice.",
   "debrief.join.nickname": "Your nickname",
   "debrief.join.nicknamePlaceholder": "Enter nickname…",
   "debrief.join.discordLogin": "Sign in with Discord",
@@ -255,11 +258,13 @@ const EN: Dict = {
   "debrief.sync.ctrlHint": "Hold Ctrl on map to point",
   "debrief.sync.bannerTitle": "Synced to {host}",
   "debrief.sync.bannerBody": "Playback and map view are controlled by the host",
+  "debrief.sync.takeControl": "Synced to {host} — toggle on to take control",
 
   "debrief.notice.kicked": "You were removed from the debrief.",
   "debrief.notice.ended": "Debrief ended by host.",
   "debrief.notice.disconnected": "Disconnected from debrief voice.",
   "debrief.notice.failed": "Failed to connect to debrief voice.",
+  "debrief.notice.noMembers": "All community members left the debrief room.",
 };
 
 const RU: Dict = {
@@ -478,7 +483,10 @@ const RU: Dict = {
   "debrief.join.loading": "Проверка комнаты…",
   "debrief.join.notFound": "Комната разбора завершена или не существует.",
   "debrief.join.host": "Ведущий: {host}",
+  "debrief.join.openLobby": "Открытый разбор",
+  "debrief.join.roomEmpty": "Комната пуста",
   "debrief.join.count": "{count} в голосовом",
+  "debrief.join.membersRequired": "Войдите через Discord, чтобы открыть комнату разбора. Гости могут подключиться, когда в комнате уже есть хотя бы один участник сообщества.",
   "debrief.join.nickname": "Ваш позывной",
   "debrief.join.nicknamePlaceholder": "Введите позывной…",
   "debrief.join.discordLogin": "Войти через Discord",
@@ -522,11 +530,13 @@ const RU: Dict = {
   "debrief.sync.ctrlHint": "Удерживайте Ctrl на карте — указка",
   "debrief.sync.bannerTitle": "Синхронизация с {host}",
   "debrief.sync.bannerBody": "Воспроизведением и камерой управляет ведущий",
+  "debrief.sync.takeControl": "Синхронизация с {host} — включите, чтобы перехватить",
 
   "debrief.notice.kicked": "Вы были исключены из разбора.",
   "debrief.notice.ended": "Ведущий завершил разбор.",
   "debrief.notice.disconnected": "Соединение с голосовым разбором потеряно.",
   "debrief.notice.failed": "Не удалось подключиться к голосу.",
+  "debrief.notice.noMembers": "Все участники сообщества покинули комнату разбора.",
 };
 
 export const STRINGS: Record<Locale, Dict> = { en: EN, ru: RU };
