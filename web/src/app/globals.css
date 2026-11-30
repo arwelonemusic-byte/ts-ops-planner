@@ -101,6 +101,50 @@ body {
  * "current" entry. Wrapped in @layer base for the same Lightning CSS
  * reason as .ts-slider (unlayered keyframe rules get dropped). */
 @layer base {
+  @keyframes debrief-pointer-pulse {
+    0% {
+      transform: translate(-50%, -50%) scale(0.75);
+      opacity: 0.9;
+    }
+    70% {
+      transform: translate(-50%, -50%) scale(1.9);
+      opacity: 0;
+    }
+    100% {
+      transform: translate(-50%, -50%) scale(1.9);
+      opacity: 0;
+    }
+  }
+  .ts-debrief-pointer {
+    position: relative;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+  }
+  .ts-debrief-pointer-ring {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 2px solid #f4db50;
+    box-shadow: 0 0 10px rgba(244, 219, 80, 0.7);
+    animation: debrief-pointer-pulse 1.2s ease-out infinite;
+  }
+  .ts-debrief-pointer-dot {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #f4db50;
+    border: 2px solid #14181a;
+    box-shadow: 0 0 8px rgba(244, 219, 80, 0.95);
+  }
+
   @keyframes log-flash {
     0% {
       background-color: rgba(244, 219, 80, 0.18);
@@ -214,13 +258,33 @@ body {
     cursor: pointer;
   }
   .ts-slider:disabled {
-    opacity: 0.4;
+    opacity: 1;
     cursor: not-allowed;
   }
+  .ts-slider:disabled::-webkit-slider-runnable-track {
+    background: linear-gradient(
+      to right,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.16) var(--ts-slider-pct),
+      #14181a var(--ts-slider-pct),
+      #14181a 100%
+    );
+  }
+  .ts-slider:disabled::-moz-range-track {
+    background: linear-gradient(
+      to right,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.16) var(--ts-slider-pct),
+      #14181a var(--ts-slider-pct),
+      #14181a 100%
+    );
+  }
   .ts-slider:disabled::-webkit-slider-thumb {
+    background: #6b7280;
     cursor: not-allowed;
   }
   .ts-slider:disabled::-moz-range-thumb {
+    background: #6b7280;
     cursor: not-allowed;
   }
 }

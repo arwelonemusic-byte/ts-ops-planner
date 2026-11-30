@@ -71,6 +71,7 @@ import {
   replayVehicleBadgeHtml,
   TRIANGLE_DESTROYED_HEX,
 } from "@/lib/replayMarkers";
+import type { DebriefCameraState, DebriefPointer } from "@/lib/debrief";
 
 type Props = {
   mapConfig: MapConfig;
@@ -135,6 +136,12 @@ type Props = {
   onToggleSat?: () => void;
   /** Shift top-right controls left when the right-side Debrief panel is open. */
   rightOffset?: boolean;
+  /** Lock pan/orbit/zoom/WASD/HUD when synced to a Debrief host. */
+  interactionLocked?: boolean;
+  /** Fires when the local user moves the 3D camera. */
+  onCameraChange?: (cam: DebriefCameraState, final: boolean) => void;
+  /** Live glowing pointer broadcast by the Debrief host while holding Ctrl. */
+  debriefPointer?: DebriefPointer | null;
 };
 
 const POLAR_MIN = (1 * Math.PI) / 180;
@@ -278,6 +285,7 @@ type World = {
   vehicleEntries: Map<number, MarkerEntry>;
   badgeObjs: Map<number, CSS2DObject>;
   shotGroup: THREE.Group;
+  pointerGroup: THREE.Group;
   render: () => void;
   /** Lift markers this much above the sampled terrain elevation so they
    *  read clearly on slopes. depthTest is also off so this is mostly
@@ -841,6 +849,9 @@ export default function MapClient3D({
   satLayer = false,
   onToggleSat,
   rightOffset = false,
+  interactionLocked = false,
+  onCameraChange,
+  debriefPointer = null,
 }: Props) {
   const mountRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<World | null>(null);
@@ -863,16 +874,23 @@ export default function MapClient3D({
   // Interaction callbacks + gates, refreshed every render so the setup
   // closure's listeners never go stale.
   const cbRef = useRef({
-    cursorMode, linesInteractive, markersInteractive,
+    cursorMode, linesInteractive, markersInteractive, interactionLocked, onCameraChange,
     onMapClick, onMapDoubleClick, onMapMouseMove, onMapContextMenu,
     onMarkerClick, onMarkerDrag, onLineClick, onDuplicateMarker, onDeleteMarker,
   });
   useEffect(() => {
     cbRef.current = {
-      cursorMode, linesInteractive, markersInteractive,
+      cursorMode, linesInteractive, markersInteractive, interactionLocked, onCameraChange,
       onMapClick, onMapDoubleClick, onMapMouseMove, onMapContextMenu,
       onMarkerClick, onMarkerDrag, onLineClick, onDuplicateMarker, onDeleteMarker,
     };
+    if (worldRef.current) {
+      worldRef.current.webgl.domElement.style.cursor = interactionLocked
+        ? "default"
+        : cursorMode !== "off"
+          ? "crosshair"
+          : "grab";
+    }
   });
 
   // ===== Setup effect — runs only when mapConfig changes ==================
@@ -958,6 +976,8 @@ export default function MapClient3D({
 
     const shotGroup = new THREE.Group();
     scene.add(shotGroup);
+    const pointerGroup = new THREE.Group();
+    scene.add(pointerGroup);
     const planGroup = new THREE.Group();
     scene.add(planGroup);
     const draftGroup = new THREE.Group();
@@ -1005,6 +1025,7 @@ export default function MapClient3D({
       vehicleEntries: new Map(),
       badgeObjs: new Map(),
       shotGroup,
+      pointerGroup,
       markerLiftM: 1.5,
       render: () => {
         // Marker meshes are world-aligned (yaw rotates them about the
@@ -1225,6 +1246,24 @@ export default function MapClient3D({
         });
     }
 
+    const readCameraState = (): DebriefCameraState => ({
+      x: target.x,
+      z: -target.z,
+      radius: camera.position.distanceTo(target) * tanHalfFov,
+      cam3d: {
+        tx: target.x,
+        ty: target.y,
+        tz: target.z,
+        px: camera.position.x,
+        py: camera.position.y,
+        pz: camera.position.z,
+      },
+    });
+    const emitCamera = (final: boolean) => {
+      if (cbRef.current.interactionLocked) return;
+      cbRef.current.onCameraChange?.(readCameraState(), final);
+    };
+
     // ---- Camera tween (focus / fit) ---------------------------------------
     world.tweenTo = (endTar: THREE.Vector3, endDist: number) => {
       const startCam = camera.position.clone();
@@ -1245,6 +1284,7 @@ export default function MapClient3D({
         target.lerpVectors(startTar, endTar, e);
         camera.lookAt(target);
         world.render();
+        emitCamera(k >= 1);
         world.focusAnimId = k < 1 ? requestAnimationFrame(step) : null;
       };
       world.focusAnimId = requestAnimationFrame(step);
@@ -1545,6 +1585,7 @@ export default function MapClient3D({
     };
 
     const onMouseDown = (e: MouseEvent) => {
+      if (cbRef.current.interactionLocked) return;
       if (e.button !== 0 && e.button !== 1) return;
       dragging = true;
       dragButton = e.button;
@@ -1618,6 +1659,7 @@ export default function MapClient3D({
       }
       camera.lookAt(target);
       world.render();
+      emitCamera(false);
     };
     const onMouseUp = (e: MouseEvent) => {
       if (!dragging) return;
@@ -1625,6 +1667,9 @@ export default function MapClient3D({
       dragging = false;
       dragButton = -1;
       restoreCursor();
+      if (moveAccum >= CLICK_SLOP_PX) {
+        emitCamera(true);
+      }
       // LMB up with < slop movement = a map click. Lines get first shot
       // (mirrors the 2D hit-polyline swallowing the click), then the
       // terrain click flows into the page-side tool dispatcher.
@@ -1663,6 +1708,7 @@ export default function MapClient3D({
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (cbRef.current.interactionLocked) return;
       const factor = e.deltaY > 0 ? 1.1 : 1 / 1.1;
       const curDist = camera.position.distanceTo(target);
       if (curDist < 1e-6) return;
@@ -1695,6 +1741,7 @@ export default function MapClient3D({
       }
       camera.lookAt(target);
       world.render();
+      emitCamera(true);
     };
 
     // ---- Keyboard: WASD pans on the ground plane, Q/E orbits around the
@@ -1722,6 +1769,11 @@ export default function MapClient3D({
     };
 
     const keyStep = (now: number) => {
+      if (cbRef.current.interactionLocked) {
+        keysDown.clear();
+        keyRaf = 0;
+        return;
+      }
       const dt = Math.min(0.05, (now - keyLast) / 1000);
       keyLast = now;
       let moved = false;
@@ -1778,11 +1830,13 @@ export default function MapClient3D({
       if (moved) {
         camera.lookAt(target);
         world.render();
+        emitCamera(false);
       }
       keyRaf = keysDown.size > 0 ? requestAnimationFrame(keyStep) : 0;
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (cbRef.current.interactionLocked) return;
       if (!KEY_CODES.has(e.code) || e.ctrlKey || e.metaKey || e.altKey || isTyping()) return;
       if (keysDown.has(e.code)) return; // key auto-repeat
       if ((e.code === "KeyQ" || e.code === "KeyE") && !keysDown.has("KeyQ") && !keysDown.has("KeyE"))
@@ -1794,7 +1848,10 @@ export default function MapClient3D({
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      keysDown.delete(e.code);
+      const had = keysDown.delete(e.code);
+      if (had && keysDown.size === 0) {
+        emitCamera(true);
+      }
     };
     const onWindowBlur = () => {
       keysDown.clear(); // alt-tab must not leave keys stuck down
@@ -1871,11 +1928,30 @@ export default function MapClient3D({
         const y = meshY(world.grid, centerX, centerY);
         world.tweenTo(new THREE.Vector3(centerX, y, -centerY), dist0);
       },
-      getView: () => ({
-        x: target.x,
-        z: -target.z,
-        radius: camera.position.distanceTo(target) * tanHalfFov,
-      }),
+      getView: readCameraState,
+      setView: (cam) => {
+        if (world.focusAnimId !== null) {
+          cancelAnimationFrame(world.focusAnimId);
+          world.focusAnimId = null;
+        }
+        if (cam.cam3d) {
+          target.set(cam.cam3d.tx, cam.cam3d.ty, cam.cam3d.tz);
+          camera.position.set(cam.cam3d.px, cam.cam3d.py, cam.cam3d.pz);
+        } else {
+          const curDist = camera.position.distanceTo(target) || 1;
+          const dir = new THREE.Vector3()
+            .subVectors(camera.position, target)
+            .divideScalar(curDist);
+          const nextDist = Math.max(
+            MIN_DISTANCE,
+            Math.min(maxDistance, cam.radius / tanHalfFov),
+          );
+          target.set(cam.x, meshY(world.grid, cam.x, cam.z), -cam.z);
+          camera.position.copy(target).addScaledVector(dir, nextDist);
+        }
+        camera.lookAt(target);
+        world.render();
+      },
     });
 
     world.render();
@@ -2321,6 +2397,28 @@ export default function MapClient3D({
     world.tweenTo(endTar, world.minDistance);
   }, [mapFocus]);
 
+  // ===== Host Ctrl-pointer overlay ========================================
+  useEffect(() => {
+    const world = worldRef.current;
+    if (!world) return;
+    while (world.pointerGroup.children.length > 0) {
+      const child = world.pointerGroup.children[0];
+      world.pointerGroup.remove(child);
+    }
+    if (debriefPointer) {
+      const node = planCss2dNode(
+        `<div class="ts-debrief-pointer"><div class="ts-debrief-pointer-ring"></div><div class="ts-debrief-pointer-dot"></div></div>`,
+      );
+      node.position.set(
+        debriefPointer.worldX,
+        meshY(world.grid, debriefPointer.worldX, debriefPointer.worldY) + 3,
+        -debriefPointer.worldY,
+      );
+      world.pointerGroup.add(node);
+    }
+    world.render();
+  }, [debriefPointer]);
+
   const zoomBy = (factor: number) => {
     const world = worldRef.current;
     if (!world) return;
@@ -2332,34 +2430,54 @@ export default function MapClient3D({
     camera.position.copy(target).addScaledVector(dir, newDist);
     camera.lookAt(target);
     world.render();
+    if (!cbRef.current.interactionLocked) {
+      cbRef.current.onCameraChange?.(
+        {
+          x: target.x,
+          z: -target.z,
+          radius: camera.position.distanceTo(target) * Math.tan((camera.fov * Math.PI) / 360),
+          cam3d: {
+            tx: target.x,
+            ty: target.y,
+            tz: target.z,
+            px: camera.position.x,
+            py: camera.position.y,
+            pz: camera.position.z,
+          },
+        },
+        true,
+      );
+    }
   };
 
   return (
     <div className="absolute inset-0">
       <div ref={mountRef} className="absolute inset-0 overflow-hidden" />
 
-      <MapViewControls
-        onZoomIn={() => zoomBy(1 / 1.4)}
-        onZoomOut={() => zoomBy(1.4)}
-        onFit={() => {
-          const world = worldRef.current;
-          if (!world) return;
-          world.tweenTo(
-            new THREE.Vector3(
-              world.center.x,
-              meshY(world.grid, world.center.x, -world.center.z),
-              world.center.z,
-            ),
-            world.dist0,
-          );
-        }}
-        view3D={view3D}
-        onToggleView={onToggleView}
-        satAvailable={!!mapConfig.sat}
-        satLayer={satLayer}
-        onToggleSat={onToggleSat}
-        rightOffset={rightOffset}
-      />
+      {!interactionLocked && (
+        <MapViewControls
+          onZoomIn={() => zoomBy(1 / 1.4)}
+          onZoomOut={() => zoomBy(1.4)}
+          onFit={() => {
+            const world = worldRef.current;
+            if (!world) return;
+            world.tweenTo(
+              new THREE.Vector3(
+                world.center.x,
+                meshY(world.grid, world.center.x, -world.center.z),
+                world.center.z,
+              ),
+              world.dist0,
+            );
+          }}
+          view3D={view3D}
+          onToggleView={onToggleView}
+          satAvailable={!!mapConfig.sat}
+          satLayer={satLayer}
+          onToggleSat={onToggleSat}
+          rightOffset={rightOffset}
+        />
+      )}
 
       {/* coordinate + elevation readout (no scale bar — perspective has no
           single scale) */}

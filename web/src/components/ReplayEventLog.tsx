@@ -282,6 +282,7 @@ export function ReplayEventLog({
   onPickEvent,
   expanded,
   onToggleExpanded,
+  readOnly = false,
 }: {
   replayIdx: ReplayIndex;
   playbackTime: number;
@@ -292,6 +293,8 @@ export function ReplayEventLog({
    *  only when the log is expanded. */
   expanded: boolean;
   onToggleExpanded: () => void;
+  /** When true (synced follower), log stays scrollable/filterable but clicking rows does not seek. */
+  readOnly?: boolean;
 }) {
   const { t } = useT();
   // Three independent filter pills: incapacitated (recoverable down),
@@ -349,7 +352,7 @@ export function ReplayEventLog({
 
   // Refs for scroll sync.
   const listRef = useRef<HTMLDivElement | null>(null);
-  const entryRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const entryRefs = useRef<Map<string, HTMLElement | null>>(new Map());
   // Gate so onScroll can distinguish our scrollIntoView call from a user
   // wheel/touch scroll. Cleared 120ms later — long enough for the browser
   // to fire the resulting scroll event, short enough that a real user
@@ -425,6 +428,7 @@ export function ReplayEventLog({
   }
 
   function handleEntryClick(entry: LogEntry) {
+    if (readOnly) return;
     onPickEvent(entry.localT, entry.focusCharId);
     // After seeking, currentIdx will land on (or near) this entry, so
     // autoSync re-anchoring is the desired behavior.
@@ -549,19 +553,11 @@ export function ReplayEventLog({
                 iconColor = COLOR_CONNECT;
                 verb = t("eventLog.verb.connected");
               }
-              return (
-                <button
-                  key={entry.key}
-                  ref={(el) => {
-                    if (el) entryRefs.current.set(entry.key, el);
-                    else entryRefs.current.delete(entry.key);
-                  }}
-                  type="button"
-                  onClick={() => handleEntryClick(entry)}
-                  className={`group flex items-center gap-2 p-3 rounded-[4px] text-left transition-colors hover:bg-white/5 ${
-                    isFlash ? "log-flash" : ""
-                  } ${isPast ? "" : "opacity-50"}`}
-                >
+              const rowClass = `group flex items-center gap-2 p-3 rounded-[4px] text-left transition-colors ${
+                readOnly ? "cursor-default" : "hover:bg-white/5"
+              } ${isFlash ? "log-flash" : ""} ${isPast ? "" : "opacity-50"}`;
+              const rowInner = (
+                <>
                   <span className="shrink-0 flex items-center justify-center w-[16px] h-[16px]">
                     <MaskIcon src={iconSrc} size={16} color={iconColor} />
                   </span>
@@ -579,6 +575,25 @@ export function ReplayEventLog({
                   <span className="shrink-0 text-[14px] leading-[20px] text-white/60 font-mono">
                     {formatDurationMs(entry.localT)}
                   </span>
+                </>
+              );
+              const setRowRef = (el: HTMLElement | null) => {
+                if (el) entryRefs.current.set(entry.key, el);
+                else entryRefs.current.delete(entry.key);
+              };
+              return readOnly ? (
+                <div key={entry.key} ref={setRowRef} className={rowClass}>
+                  {rowInner}
+                </div>
+              ) : (
+                <button
+                  key={entry.key}
+                  ref={setRowRef}
+                  type="button"
+                  onClick={() => handleEntryClick(entry)}
+                  className={rowClass}
+                >
+                  {rowInner}
                 </button>
               );
             })}

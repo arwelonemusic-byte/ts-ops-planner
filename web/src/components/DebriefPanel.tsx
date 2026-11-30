@@ -19,7 +19,12 @@ import {
   type RemoteParticipant,
 } from "livekit-client";
 import { useT } from "@/components/LanguageProvider";
-import { moderateDebrief, type DebriefSession } from "@/lib/debrief";
+import {
+  moderateDebrief,
+  type DebriefSession,
+  type DebriefSyncPacket,
+  type DebriefSyncSender,
+} from "@/lib/debrief";
 
 const VOL_STORAGE_KEY = "ts-ops-planner-debrief-vol-v1";
 
@@ -220,10 +225,24 @@ export function DebriefPanel({
   session,
   onCopyLink,
   onLeave,
+  syncEnabled = false,
+  onToggleSync,
+  onSyncSenderReady,
+  onReceiveSyncPacket,
+  onHostPresenceChange,
 }: {
   session: DebriefSession;
   onCopyLink: () => void;
   onLeave: (reasonMessage?: string) => void;
+  syncEnabled?: boolean;
+  onToggleSync?: (enabled: boolean) => void;
+  onSyncSenderReady?: (sender: DebriefSyncSender | null) => void;
+  onReceiveSyncPacket?: (
+    packet: DebriefSyncPacket,
+    senderIdentity: string,
+    senderName: string,
+  ) => void;
+  onHostPresenceChange?: (hostPresent: boolean) => void;
 }) {
   const { t } = useT();
   const roomRef = useRef<Room | null>(null);
@@ -235,9 +254,15 @@ export function DebriefPanel({
   const selfMutedRef = useRef(false);
   const remoteDeafenedRef = useRef<Set<string>>(new Set());
   const onLeaveRef = useRef(onLeave);
+  const onSyncSenderReadyRef = useRef(onSyncSenderReady);
+  const onReceiveSyncPacketRef = useRef(onReceiveSyncPacket);
+  const onHostPresenceChangeRef = useRef(onHostPresenceChange);
   useEffect(() => {
     onLeaveRef.current = onLeave;
-  }, [onLeave]);
+    onSyncSenderReadyRef.current = onSyncSenderReady;
+    onReceiveSyncPacketRef.current = onReceiveSyncPacket;
+    onHostPresenceChangeRef.current = onHostPresenceChange;
+  }, [onLeave, onSyncSenderReady, onReceiveSyncPacket, onHostPresenceChange]);
 
   const isMock = Boolean(session.mock || session.url === "mock://local");
 
@@ -322,6 +347,111 @@ export function DebriefPanel({
     }
   }, [volumes, localMuted, deafened, selectedOutput, sinkSupported]);
 
+  // Mock mode cross-tab sync bridge via BroadcastChannel (for local side-by-side host + guest testing).
+  useEffect(() => {
+    if (!isMock || typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(`ts-debrief-mock:${session.code}`);
+    const tabId = Math.random().toString(36).slice(2);
+
+    type MockWireMsg =
+      | {
+          tabId: string;
+          kind: "sync";
+          packet: DebriefSyncPacket;
+          senderIdentity: string;
+          senderName: string;
+          isHost: boolean;
+        }
+      | {
+          tabId: string;
+          kind: "host-presence";
+          present: boolean;
+        };
+
+    const postSync = (packet: DebriefSyncPacket) => {
+      const msg: MockWireMsg = {
+        tabId,
+        kind: "sync",
+        packet,
+        senderIdentity: session.identity,
+        senderName: session.isHost ? "VonScheer" : "Guest",
+        isHost: session.isHost,
+      };
+      channel.postMessage(msg);
+    };
+
+    const sender: DebriefSyncSender = {
+      sendState: (state) => postSync({ type: "sync-state", state }),
+      sendCamera: (camera) => postSync({ type: "sync-camera", camera }),
+      sendPointer: (pointer) => postSync({ type: "sync-pointer", pointer }),
+      requestSync: () => postSync({ type: "sync-request" }),
+    };
+
+    channel.onmessage = (ev: MessageEvent<MockWireMsg>) => {
+      const msg = ev.data;
+      if (!msg || msg.tabId === tabId) return;
+      if (msg.kind === "host-presence") {
+        if (!session.isHost) {
+          onHostPresenceChangeRef.current?.(Boolean(msg.present));
+        }
+        return;
+      }
+      if (msg.kind === "sync" && msg.packet && typeof msg.packet.type === "string") {
+        if (msg.packet.type === "sync-request") {
+          if (session.isHost) {
+            onReceiveSyncPacketRef.current?.(
+              msg.packet,
+              msg.senderIdentity ?? "mock",
+              msg.senderName ?? "Mock",
+            );
+          }
+          return;
+        }
+        if (msg.isHost !== true) return;
+        onReceiveSyncPacketRef.current?.(
+          msg.packet,
+          msg.senderIdentity ?? "mock",
+          msg.senderName ?? "Mock",
+        );
+      }
+    };
+
+    onSyncSenderReadyRef.current?.(sender);
+    if (session.isHost) {
+      channel.postMessage({
+        tabId,
+        kind: "host-presence",
+        present: true,
+      } satisfies MockWireMsg);
+    } else {
+      sender.requestSync();
+    }
+
+    const onBeforeUnload = () => {
+      if (session.isHost) {
+        channel.postMessage({
+          tabId,
+          kind: "host-presence",
+          present: false,
+        } satisfies MockWireMsg);
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (session.isHost) {
+        channel.postMessage({
+          tabId,
+          kind: "host-presence",
+          present: false,
+        } satisfies MockWireMsg);
+      }
+      onSyncSenderReadyRef.current?.(null);
+      channel.close();
+    };
+  }, [isMock, session.code, session.identity, session.isHost]);
+
   useEffect(() => {
     if (isMock) return;
     let cancelled = false;
@@ -357,6 +487,12 @@ export function DebriefPanel({
       if (localView) {
         setHardMuted(localView.hardMuted);
         setMicMuted(localView.isMicMuted || localView.hardMuted);
+      }
+      if (!session.isHost) {
+        const hostPresent = Array.from(room.remoteParticipants.values()).some(
+          (p) => parseMeta(p.metadata).role === "host",
+        );
+        onHostPresenceChangeRef.current?.(hostPresent);
       }
     };
 
@@ -428,19 +564,48 @@ export function DebriefPanel({
         syncSnapshot();
       })
       .on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
-        if (topic !== "debrief-state" || !participant) return;
-        try {
-          const msg = JSON.parse(new TextDecoder().decode(payload)) as {
-            type?: unknown;
-            deafened?: unknown;
-          };
-          if (msg.type === "deafen" && typeof msg.deafened === "boolean") {
-            if (msg.deafened) remoteDeafenedRef.current.add(participant.identity);
-            else remoteDeafenedRef.current.delete(participant.identity);
-            syncSnapshot();
+        if (topic === "debrief-state" && participant) {
+          try {
+            const msg = JSON.parse(new TextDecoder().decode(payload)) as {
+              type?: unknown;
+              deafened?: unknown;
+            };
+            if (msg.type === "deafen" && typeof msg.deafened === "boolean") {
+              if (msg.deafened) remoteDeafenedRef.current.add(participant.identity);
+              else remoteDeafenedRef.current.delete(participant.identity);
+              syncSnapshot();
+            }
+          } catch {
+            // ignore malformed data packets
           }
-        } catch {
-          // ignore malformed data packets
+          return;
+        }
+        if (topic === "debrief-sync" && participant) {
+          try {
+            const packet = JSON.parse(
+              new TextDecoder().decode(payload),
+            ) as DebriefSyncPacket;
+            if (!packet || typeof packet.type !== "string") return;
+            if (packet.type === "sync-request") {
+              if (session.isHost) {
+                onReceiveSyncPacketRef.current?.(
+                  packet,
+                  participant.identity,
+                  participant.name || participant.identity,
+                );
+              }
+              return;
+            }
+            // Security: only accept state/camera/pointer packets from a host.
+            if (parseMeta(participant.metadata).role !== "host") return;
+            onReceiveSyncPacketRef.current?.(
+              packet,
+              participant.identity,
+              participant.name || participant.identity,
+            );
+          } catch {
+            // ignore malformed sync packets
+          }
         }
       })
       .on(RoomEvent.TrackSubscribed, (track, _pub, participant) => {
@@ -499,6 +664,35 @@ export function DebriefPanel({
         }
         setConnState(room.state);
         setCanPlaybackAudio(room.canPlaybackAudio);
+
+        const encoder = new TextEncoder();
+        const sendPacket = (
+          packet: DebriefSyncPacket,
+          reliable: boolean,
+          destinationIdentities?: string[],
+        ) => {
+          room.localParticipant
+            .publishData(encoder.encode(JSON.stringify(packet)), {
+              reliable,
+              topic: "debrief-sync",
+              ...(destinationIdentities ? { destinationIdentities } : {}),
+            })
+            .catch(() => {});
+        };
+        const sender: DebriefSyncSender = {
+          sendState: (state, destinationIdentities) =>
+            sendPacket({ type: "sync-state", state }, true, destinationIdentities),
+          sendCamera: (camera, reliable) =>
+            sendPacket({ type: "sync-camera", camera }, reliable),
+          sendPointer: (pointer, reliable) =>
+            sendPacket({ type: "sync-pointer", pointer }, reliable),
+          requestSync: () => sendPacket({ type: "sync-request" }, true),
+        };
+        onSyncSenderReadyRef.current?.(sender);
+        if (!session.isHost) {
+          sender.requestSync();
+        }
+
         await room.startAudio().catch(() => {});
         if (!cancelled) {
           setCanPlaybackAudio(room.canPlaybackAudio);
@@ -536,6 +730,7 @@ export function DebriefPanel({
 
     return () => {
       cancelled = true;
+      onSyncSenderReadyRef.current?.(null);
       for (const entry of audioEls.values()) {
         entry.track.detach(entry.el);
         entry.el.remove();
@@ -780,6 +975,37 @@ export function DebriefPanel({
           </button>
         </div>
       </div>
+
+      {/* Sync control (host) / status strip (synced follower) */}
+      {session.isHost ? (
+        <div className="px-4 py-2.5 border-b border-[#2e3439] bg-[#14181a]/50 flex flex-col gap-1 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-medium text-white">
+              {t("debrief.sync.toggle")}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={syncEnabled}
+              onClick={() => onToggleSync?.(!syncEnabled)}
+              className={`relative w-9 h-5 rounded-full transition-colors ${
+                syncEnabled ? "bg-[#f4db50]" : "bg-[#2e3439]"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#14181a] transition-transform ${
+                  syncEnabled ? "translate-x-4" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+          {syncEnabled && (
+            <div className="text-[11px] leading-[14px] text-white/45">
+              {t("debrief.sync.ctrlHint")}
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {/* Audio playback / mic warnings */}
       {!canPlaybackAudio && (

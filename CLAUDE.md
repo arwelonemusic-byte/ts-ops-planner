@@ -452,9 +452,9 @@ Adding another is the whole reason the pipeline above is documented.
 
 Don't build these preemptively.
 
-## Debrief Voice Room (Stage 1)
+## Debrief Voice Room & Replay Syncing (Stage 1 + Stage 2)
 
-Standalone self-hosted voice room inside `planner.tacticalshift.ru` (no replay syncing yet — Stage 1 validates LiveKit audio quality, connectivity, and moderation before adding admin-driven replay sync).
+Self-hosted voice room + admin-driven replay syncing inside `planner.tacticalshift.ru`.
 
 - **Media server on Selectel (`slotbot-msk`):** `livekit-server` systemd unit (`livekit.service`, CPU/RAM capped) configured via `/etc/livekit.yaml` (`port: 7880` loopback signaling, `rtc.udp_port: 7882`, `rtc.tcp_port: 7881`, embedded `turn.udp_port: 3478`). UFW allows `7882/udp`, `7881/tcp`, `3478/udp` (keeps `7880/tcp` closed).
 - **Caddy proxy:** `planner.tacticalshift.ru` routes `/rtc*` to `127.0.0.1:7880` before the `:3003` Next.js fallback.
@@ -465,3 +465,4 @@ Standalone self-hosted voice room inside `planner.tacticalshift.ru` (no replay s
   - `GET /api/debrief/[code]` — returns `{ code, hostName, participantCount, viewer }` or 404.
   - `POST /api/debrief/[code]/join` — verifies room, checks `kickedIds`/`mutedIds`, mints participant token (`canPublish: false` if hard-muted).
   - `POST /api/debrief/[code]/moderate` — admin-only; `{ action: "mute" | "unmute" | "kick" | "end", targetIdentity }`. Hard-mute revokes `canPublish`, mutes active audio tracks, and persists in room metadata; kick bans from the room.
+- **Data-channel sync (`topic: "debrief-sync"`, Stage 2):** Host toggles **Sync replay** in `DebriefPanel` (default ON when started from Replay mode). When ON, host broadcasts `sync-state` (mode, replayCode, playing, speed, playbackTime + 2 s heartbeat, view3D, satLayer, showNames, showPlan, planOpacity, planCode, mapOverride, camera), `sync-camera` (2D center+radius and 3D `target`+`position`), and `sync-pointer` (holding `Ctrl` over the map switches host cursor to crosshair and immediately shows/broadcasts the pulsing pointer dot). Followers validate sender `role === "host"` from participant metadata, lock map/timeline/view controls (full-opacity panels with per-control disabled states, a sync banner above the left control panel, and a scrollable/filterable read-only Event Log), auto-request a snapshot on join (`sync-request`), and auto-unlock after 5 s if the host drops. Local dev mock preview syncs live across same-origin tabs via `BroadcastChannel` (`?replay=PLM8FC&debrief=MOCK` host and `?replay=PLM8FC&debrief=MOCK&role=guest` follower).

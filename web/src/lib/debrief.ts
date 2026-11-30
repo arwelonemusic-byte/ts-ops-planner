@@ -27,6 +27,59 @@ export interface DebriefSession {
   mock?: boolean;
 }
 
+export interface DebriefCameraState {
+  /** World center (X, Y) and fit-square half-size in meters (works for 2D & mobile fallback). */
+  x: number;
+  z: number;
+  radius: number;
+  /** Exact 3D camera vectors when host is in 3D view (Three.js world space). */
+  cam3d?: {
+    tx: number;
+    ty: number;
+    tz: number;
+    px: number;
+    py: number;
+    pz: number;
+  };
+}
+
+export interface DebriefSyncState {
+  syncEnabled: boolean;
+  hostName: string;
+  mode: "plan" | "replay";
+  replayCode: string | null;
+  playing: boolean;
+  speed: number;
+  playbackTime: number;
+  sentAt: number;
+  view3D: boolean;
+  satLayer: boolean;
+  showNames: boolean;
+  showPlan: boolean;
+  planOpacity: number;
+  planCode: string;
+  mapOverride: string | null;
+  camera: DebriefCameraState | null;
+}
+
+export interface DebriefPointer {
+  worldX: number;
+  worldY: number;
+}
+
+export type DebriefSyncPacket =
+  | { type: "sync-state"; state: DebriefSyncState }
+  | { type: "sync-camera"; camera: DebriefCameraState }
+  | { type: "sync-pointer"; pointer: DebriefPointer | null }
+  | { type: "sync-request" };
+
+export interface DebriefSyncSender {
+  sendState: (state: DebriefSyncState, destinationIdentities?: string[]) => void;
+  sendCamera: (camera: DebriefCameraState, reliable: boolean) => void;
+  sendPointer: (pointer: DebriefPointer | null, reliable: boolean) => void;
+  requestSync: () => void;
+}
+
 export async function fetchDebriefMe(): Promise<DebriefMeResponse> {
   const res = await fetch("/api/debrief/me", { cache: "no-store" });
   if (!res.ok) {

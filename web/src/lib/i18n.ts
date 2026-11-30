@@ -249,6 +249,11 @@ const EN: Dict = {
   "debrief.panel.leave": "Leave",
   "debrief.panel.end": "End",
 
+  "debrief.sync.toggle": "Sync replay",
+  "debrief.sync.ctrlHint": "Hold Ctrl on map to point",
+  "debrief.sync.bannerTitle": "Synced to {host}",
+  "debrief.sync.bannerBody": "Playback and map view are controlled by the host",
+
   "debrief.notice.kicked": "You were removed from the debrief.",
   "debrief.notice.ended": "Debrief ended by host.",
   "debrief.notice.disconnected": "Disconnected from debrief voice.",
@@ -508,6 +513,11 @@ const RU: Dict = {
   "debrief.panel.audioSettings": "Аудиоустройства",
   "debrief.panel.leave": "Выйти",
   "debrief.panel.end": "Завершить",
+
+  "debrief.sync.toggle": "Синхронизация",
+  "debrief.sync.ctrlHint": "Удерживайте Ctrl на карте — указка",
+  "debrief.sync.bannerTitle": "Синхронизация с {host}",
+  "debrief.sync.bannerBody": "Воспроизведением и камерой управляет ведущий",
 
   "debrief.notice.kicked": "Вы были исключены из разбора.",
   "debrief.notice.ended": "Ведущий завершил разбор.",

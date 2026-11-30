@@ -88,7 +88,12 @@ import { DebriefPanel } from "@/components/DebriefPanel";
 import {
   createDebriefRoom,
   fetchDebriefMe,
+  type DebriefCameraState,
+  type DebriefPointer,
   type DebriefSession,
+  type DebriefSyncPacket,
+  type DebriefSyncSender,
+  type DebriefSyncState,
   type DebriefViewer,
 } from "@/lib/debrief";
 
@@ -508,7 +513,7 @@ export default function Page() {
   // Leaflet's `_leaflet_pos` error. Set at hydration, cleared by openFromHub.
   const [hubHold, setHubHold] = useState(false);
 
-  // Debrief voice room (Stage 1: standalone voice room).
+  // Debrief voice room (Stage 1 voice + Stage 2 admin-driven replay sync).
   const [debriefConfigured, setDebriefConfigured] = useState(false);
   const [debriefViewer, setDebriefViewer] = useState<DebriefViewer | null>(null);
   const [debriefSession, setDebriefSession] = useState<DebriefSession | null>(null);
@@ -516,6 +521,28 @@ export default function Page() {
   const [debriefBusy, setDebriefBusy] = useState(false);
   const [debriefToast, setDebriefToast] = useState<string | null>(null);
   const debriefToastTimerRef = useRef<number | null>(null);
+
+  const [debriefSyncEnabled, setDebriefSyncEnabled] = useState(false);
+  const [debriefSyncHostName, setDebriefSyncHostName] = useState("");
+  const [debriefPointer, setDebriefPointer] = useState<DebriefPointer | null>(null);
+
+  const isSyncedFollower = Boolean(
+    debriefSession && !debriefSession.isHost && debriefSyncEnabled,
+  );
+  const isSyncedFollowerRef = useRef(isSyncedFollower);
+  isSyncedFollowerRef.current = isSyncedFollower;
+
+  const syncSenderRef = useRef<DebriefSyncSender | null>(null);
+  const pendingSyncStateRef = useRef<DebriefSyncState | null>(null);
+  const pendingSyncCameraRef = useRef<DebriefCameraState | null>(null);
+  const hostDropTimerRef = useRef<number | null>(null);
+  const lastCameraSendRef = useRef(0);
+  const lastPointerSendRef = useRef(0);
+  const lastSeekSendRef = useRef(0);
+  const ctrlHeldRef = useRef(false);
+  const lastMapPointRef = useRef<ClickPoint | null>(null);
+  const [ctrlPointerActive, setCtrlPointerActive] = useState(false);
+  const replayLoadingCodeRef = useRef<string | null>(null);
 
   const showDebriefToast = useCallback((msg: string) => {
     setDebriefToast(msg);
@@ -560,6 +587,8 @@ export default function Page() {
     setDebriefBusy(true);
     try {
       const session = await createDebriefRoom();
+      setDebriefSyncEnabled(mode === "replay");
+      setDebriefSyncHostName(debriefViewer?.displayName ?? "Admin");
       setDebriefSession(session);
       setDebriefQueryParam(session.code);
       copyDebriefLink(session.code);
@@ -572,17 +601,31 @@ export default function Page() {
 
   function handleDebriefJoined(session: DebriefSession) {
     setDebriefJoinCode(null);
+    setDebriefSyncEnabled(false);
+    setDebriefPointer(null);
     setDebriefSession(session);
     setDebriefQueryParam(session.code);
   }
 
-  function handleDebriefLeave(reasonMessage?: string) {
-    setDebriefSession(null);
-    setDebriefQueryParam(null);
-    if (reasonMessage) {
-      showDebriefToast(reasonMessage);
-    }
-  }
+  const handleDebriefLeave = useCallback(
+    (reasonMessage?: string) => {
+      setDebriefSession(null);
+      setDebriefSyncEnabled(false);
+      setDebriefSyncHostName("");
+      setDebriefPointer(null);
+      pendingSyncStateRef.current = null;
+      pendingSyncCameraRef.current = null;
+      if (hostDropTimerRef.current) {
+        window.clearTimeout(hostDropTimerRef.current);
+        hostDropTimerRef.current = null;
+      }
+      setDebriefQueryParam(null);
+      if (reasonMessage) {
+        showDebriefToast(reasonMessage);
+      }
+    },
+    [setDebriefQueryParam, showDebriefToast],
+  );
 
   // Hydrate from localStorage once on mount.
   useEffect(() => {
@@ -731,6 +774,7 @@ export default function Page() {
       // Ctrl before clicking, onKeyUp reverts.
       if (e.key === "Control" || e.key === "Meta") {
         if (
+          !(debriefSession?.isHost && debriefSyncEnabled) &&
           tool !== "line" &&
           !selectedId &&
           !selectedLineId &&
@@ -796,7 +840,7 @@ export default function Page() {
       window.removeEventListener("blur", onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftPoints.length, selectedId, selectedLineId, rulerStart, rulerEnd, tool, quickLineFromTool, mode]);
+  }, [draftPoints.length, selectedId, selectedLineId, rulerStart, rulerEnd, tool, quickLineFromTool, mode, debriefSession, debriefSyncEnabled]);
 
   const selected = selectedId
     ? (markers.find((m) => m.id === selectedId) ?? null)
@@ -1076,6 +1120,15 @@ export default function Page() {
   }
 
   function handleMapMouseMove(p: ClickPoint) {
+    lastMapPointRef.current = p;
+    if (debriefSession?.isHost && debriefSyncEnabled && ctrlHeldRef.current) {
+      setDebriefPointer(p);
+      const now = performance.now();
+      if (now - lastPointerSendRef.current >= 40) {
+        lastPointerSendRef.current = now;
+        syncSenderRef.current?.sendPointer(p, false);
+      }
+    }
     const needsCursor =
       (tool === "line" && draftPoints.length > 0) ||
       (tool === "ruler" && rulerStart !== null && rulerEnd === null);
@@ -1558,6 +1611,7 @@ export default function Page() {
   // the map. If auto succeeds it wins (override clears, panel shows "auto").
   useEffect(() => {
     if (replay) {
+      replayLoadingCodeRef.current = null;
       setPlaybackTime(0);
       setPlaybackPlaying(false);
       const autoKey = resolveReplayMapKey(replay);
@@ -1578,6 +1632,35 @@ export default function Page() {
       // Auto-load the stamped plan so toggling "Plan" on immediately shows
       // the commander's pushed plan without a manual paste.
       if (stampedCode) void handleLoadReplayPlanCode(stampedCode);
+
+      // If a synced follower just finished loading the host's replay, snap
+      // immediately to the host's latest playback time/state/camera.
+      const pending = pendingSyncStateRef.current;
+      if (
+        pending &&
+        isSyncedFollowerRef.current &&
+        pending.syncEnabled &&
+        pending.replayCode === replay.code
+      ) {
+        const idx = indexReplay(replay);
+        const rawTarget = pending.playing
+          ? pending.playbackTime +
+            Math.max(0, Date.now() - pending.sentAt) * pending.speed
+          : pending.playbackTime;
+        const clamped = Math.max(0, Math.min(idx.durationMs, rawTarget));
+        setPlaybackSpeed(pending.speed);
+        setPlaybackPlaying(pending.playing);
+        setPlaybackTime(clamped);
+        if (pending.mapOverride) setReplayMapOverride(pending.mapOverride);
+        if (pending.camera) {
+          pendingSyncCameraRef.current = pending.camera;
+          const api = view3DRef.current ? mapApi3d.current : mapApi2d.current;
+          if (api?.setView) {
+            api.setView(pending.camera, false);
+            pendingSyncCameraRef.current = null;
+          }
+        }
+      }
     }
     // handleLoadReplayPlanCode is referentially stable enough; including
     // it would force every render to retrigger the effect.
@@ -1780,6 +1863,7 @@ export default function Page() {
    *  char has no known position at the seek moment, the seek still
    *  happens; the map just stays where it was. */
   function handleEventLogPick(localT: number, charId: number | null) {
+    if (isSyncedFollower) return;
     const seekLocalT = Math.max(0, localT - EVENT_LOG_PREROLL_MS);
     setPlaybackTime(seekLocalT);
     if (charId === null || !replayIdx) return;
@@ -1793,6 +1877,9 @@ export default function Page() {
       // Date.now() so re-clicking the same entry still re-flies.
       key: Date.now(),
     });
+    if (debriefSession?.isHost && debriefSyncEnabled) {
+      syncSenderRef.current?.sendState(buildSyncSnapshot(true, seekLocalT));
+    }
   }
 
   async function handleLoadReplayPlanCode(rawCode: string) {
@@ -1842,6 +1929,279 @@ export default function Page() {
     }
   }
 
+  // ===== Stage 2: Admin-driven Debrief replay syncing & Ctrl-pointer =====
+  const playbackTimeRef = useRef(playbackTime);
+  playbackTimeRef.current = playbackTime;
+
+  const getActiveCamera = useCallback((): DebriefCameraState | null => {
+    const api = view3DRef.current ? mapApi3d.current : mapApi2d.current;
+    return api?.getView() ?? null;
+  }, []);
+
+  const buildSyncSnapshot = useCallback(
+    (enabledOverride?: boolean, timeOverride?: number): DebriefSyncState => ({
+      syncEnabled: enabledOverride ?? debriefSyncEnabled,
+      hostName: debriefViewer?.displayName ?? "Admin",
+      mode,
+      replayCode: replay?.code ?? null,
+      playing: playbackPlaying,
+      speed: playbackSpeed,
+      playbackTime: timeOverride ?? playbackTimeRef.current,
+      sentAt: Date.now(),
+      view3D,
+      satLayer,
+      showNames,
+      showPlan,
+      planOpacity,
+      planCode: replayPlanCodeInput.trim().toUpperCase(),
+      mapOverride: replayMapOverride,
+      camera: getActiveCamera(),
+    }),
+    [
+      debriefSyncEnabled,
+      debriefViewer,
+      mode,
+      replay,
+      playbackPlaying,
+      playbackSpeed,
+      view3D,
+      satLayer,
+      showNames,
+      showPlan,
+      planOpacity,
+      replayPlanCodeInput,
+      replayMapOverride,
+      getActiveCamera,
+    ],
+  );
+
+  const buildSyncSnapshotRef = useRef(buildSyncSnapshot);
+  buildSyncSnapshotRef.current = buildSyncSnapshot;
+
+  function handleToggleDebriefSync(next: boolean) {
+    setDebriefSyncEnabled(next);
+    if (!next) {
+      setDebriefPointer(null);
+    }
+    syncSenderRef.current?.sendState(buildSyncSnapshot(next));
+  }
+
+  function handleMapCameraChange(cam: DebriefCameraState, final: boolean) {
+    if (!debriefSession?.isHost || !debriefSyncEnabled) return;
+    const now = performance.now();
+    if (!final && now - lastCameraSendRef.current < 60) return;
+    lastCameraSendRef.current = now;
+    syncSenderRef.current?.sendCamera(cam, final);
+  }
+
+  const applyRemoteSyncState = useCallback(
+    (state: DebriefSyncState) => {
+      setDebriefSyncEnabled(state.syncEnabled);
+      setDebriefSyncHostName(state.hostName);
+      if (!state.syncEnabled) {
+        setDebriefPointer(null);
+        pendingSyncStateRef.current = null;
+        pendingSyncCameraRef.current = null;
+        return;
+      }
+
+      pendingSyncStateRef.current = state;
+      if (state.mode !== mode) {
+        switchMode(state.mode);
+      }
+
+      if (
+        state.replayCode &&
+        replay?.code !== state.replayCode &&
+        replayLoadingCodeRef.current !== state.replayCode
+      ) {
+        replayLoadingCodeRef.current = state.replayCode;
+        setReplayCodeInput(state.replayCode);
+        void handleLoadReplay(state.replayCode);
+      }
+
+      setSatLayer(state.satLayer);
+      setShowNames(state.showNames);
+      setShowPlan(state.showPlan);
+      setPlanOpacity(state.planOpacity);
+      setReplayMapOverride(state.mapOverride);
+
+      if (
+        state.showPlan &&
+        state.planCode &&
+        state.planCode !== replayPlanCodeInput
+      ) {
+        setReplayPlanCodeInput(state.planCode);
+        void handleLoadReplayPlanCode(state.planCode);
+      }
+
+      const allow3D =
+        typeof window !== "undefined" &&
+        window.matchMedia("(min-width: 768px)").matches;
+      const targetView3D = Boolean(state.view3D && allow3D);
+      if (targetView3D !== view3DRef.current) {
+        if (targetView3D) {
+          enterViewRef.current =
+            state.camera ?? mapApi2d.current?.getView() ?? null;
+        }
+        setView3D(targetView3D);
+      }
+
+      setPlaybackSpeed(state.speed);
+      setPlaybackPlaying(state.playing);
+      if (replayIdx && (!state.replayCode || replay?.code === state.replayCode)) {
+        const rawTarget = state.playing
+          ? state.playbackTime +
+            Math.max(0, Date.now() - state.sentAt) * state.speed
+          : state.playbackTime;
+        const clamped = Math.max(0, Math.min(replayIdx.durationMs, rawTarget));
+        if (!state.playing || Math.abs(playbackTimeRef.current - clamped) > 350) {
+          setPlaybackTime(clamped);
+        }
+      }
+
+      if (state.camera) {
+        const api = targetView3D ? mapApi3d.current : mapApi2d.current;
+        if (targetView3D === view3DRef.current && api?.setView) {
+          api.setView(state.camera, false);
+          pendingSyncCameraRef.current = null;
+        } else {
+          pendingSyncCameraRef.current = state.camera;
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mode, replay, replayIdx, replayPlanCodeInput, switchMode],
+  );
+
+  const applyRemoteSyncStateRef = useRef(applyRemoteSyncState);
+  applyRemoteSyncStateRef.current = applyRemoteSyncState;
+
+  const handleReceiveSyncPacket = useCallback(
+    (packet: DebriefSyncPacket, senderIdentity: string) => {
+      if (packet.type === "sync-request") {
+        const snap = buildSyncSnapshotRef.current();
+        if (snap.syncEnabled) {
+          syncSenderRef.current?.sendState(snap, [senderIdentity]);
+        }
+        return;
+      }
+      if (packet.type === "sync-state") {
+        applyRemoteSyncStateRef.current(packet.state);
+        return;
+      }
+      if (packet.type === "sync-camera") {
+        if (!isSyncedFollowerRef.current) return;
+        const api = view3DRef.current ? mapApi3d.current : mapApi2d.current;
+        if (api?.setView) {
+          api.setView(packet.camera, false);
+          pendingSyncCameraRef.current = null;
+        } else {
+          pendingSyncCameraRef.current = packet.camera;
+        }
+        return;
+      }
+      if (packet.type === "sync-pointer") {
+        if (!isSyncedFollowerRef.current) return;
+        setDebriefPointer(packet.pointer);
+      }
+    },
+    [],
+  );
+
+  const handleHostPresenceChange = useCallback((hostPresent: boolean) => {
+    if (hostDropTimerRef.current) {
+      window.clearTimeout(hostDropTimerRef.current);
+      hostDropTimerRef.current = null;
+    }
+    if (!hostPresent && isSyncedFollowerRef.current) {
+      hostDropTimerRef.current = window.setTimeout(() => {
+        hostDropTimerRef.current = null;
+        setDebriefSyncEnabled(false);
+        setDebriefPointer(null);
+      }, 5000);
+    }
+  }, []);
+
+  // Broadcast discrete state changes from host whenever sync is active.
+  useEffect(() => {
+    if (!debriefSession?.isHost || !debriefSyncEnabled) return;
+    syncSenderRef.current?.sendState(buildSyncSnapshotRef.current());
+  }, [
+    debriefSession,
+    debriefSyncEnabled,
+    mode,
+    replay?.code,
+    playbackPlaying,
+    playbackSpeed,
+    view3D,
+    satLayer,
+    showNames,
+    showPlan,
+    planOpacity,
+    replayPlanCodeInput,
+    replayMapOverride,
+  ]);
+
+  // Periodic 2s playback clock heartbeat from host while playing.
+  useEffect(() => {
+    if (!debriefSession?.isHost || !debriefSyncEnabled || !playbackPlaying) return;
+    const id = window.setInterval(() => {
+      syncSenderRef.current?.sendState(buildSyncSnapshotRef.current());
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [debriefSession, debriefSyncEnabled, playbackPlaying]);
+
+  // Track Ctrl key for live host map pointer.
+  useEffect(() => {
+    const isHostSynced = Boolean(debriefSession?.isHost && debriefSyncEnabled);
+    if (!isHostSynced) {
+      ctrlHeldRef.current = false;
+      setCtrlPointerActive(false);
+      setDebriefPointer(null);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Control" && !ctrlHeldRef.current) {
+        ctrlHeldRef.current = true;
+        setCtrlPointerActive(true);
+        if (lastMapPointRef.current) {
+          setDebriefPointer(lastMapPointRef.current);
+          syncSenderRef.current?.sendPointer(lastMapPointRef.current, false);
+        }
+      }
+    };
+    const clearPointer = () => {
+      if (!ctrlHeldRef.current) return;
+      ctrlHeldRef.current = false;
+      setCtrlPointerActive(false);
+      setDebriefPointer(null);
+      syncSenderRef.current?.sendPointer(null, true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "Control") clearPointer();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", clearPointer);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", clearPointer);
+    };
+  }, [debriefSession, debriefSyncEnabled]);
+
+  // Apply any deferred camera sync after returning from 3D to 2D.
+  useEffect(() => {
+    if (!view3D && pendingSyncCameraRef.current && mapApi2d.current?.setView) {
+      const cam = pendingSyncCameraRef.current;
+      pendingSyncCameraRef.current = null;
+      requestAnimationFrame(() => {
+        mapApi2d.current?.setView?.(cam, false);
+      });
+    }
+  }, [view3D]);
+
   // Fetch debrief capability & shared TS Hub login status, plus inspect ?debrief=CODE.
   useEffect(() => {
     let cancelled = false;
@@ -1858,6 +2218,12 @@ export default function Page() {
         .toUpperCase();
       if (process.env.NODE_ENV !== "production" && code === "MOCK") {
         const isGuestMock = searchParams.get("role") === "guest";
+        if (isGuestMock && searchParams.get("sync") === "1") {
+          setDebriefSyncEnabled(true);
+          setDebriefSyncHostName("VonScheer");
+        } else if (!isGuestMock && searchParams.has("replay")) {
+          setDebriefSyncEnabled(true);
+        }
         setDebriefSession({
           code: "MOCK",
           url: "mock://local",
@@ -2443,6 +2809,7 @@ export default function Page() {
                   iconSize={16}
                   iconColor="#DA6B50"
                   onClick={closeReplay}
+                  disabled={isSyncedFollower}
                   label={t("replay.close")}
                 />
               </div>
@@ -2503,6 +2870,7 @@ export default function Page() {
                 <select
                   aria-label={t("replay.recent.label")}
                   defaultValue=""
+                  disabled={isSyncedFollower}
                   onChange={(e) => {
                     const code = e.target.value;
                     if (!code) return;
@@ -2512,7 +2880,7 @@ export default function Page() {
                     // triggers a load (`onChange` only fires on change).
                     e.target.value = "";
                   }}
-                  className="appearance-none w-full h-[44px] bg-[#14181a] border border-[#2e3439] rounded-[8px] pl-3 pr-8 text-[13px] text-[#fafafa] focus:outline-none focus:border-[#f4db50]"
+                  className="appearance-none w-full h-[44px] bg-[#14181a] border border-[#2e3439] rounded-[8px] pl-3 pr-8 text-[13px] text-[#fafafa] focus:outline-none focus:border-[#f4db50] disabled:bg-[#14181a]/70 disabled:text-white/40 disabled:cursor-not-allowed"
                 >
                   <option value="" disabled>
                     {t("replay.recent.placeholder")}
@@ -2543,14 +2911,15 @@ export default function Page() {
               value={replayCodeInput}
               onChange={(v) => setReplayCodeInput(v.toUpperCase())}
               placeholder={t("replay.code.placeholder")}
+              disabled={isSyncedFollower}
             />
           </FieldLabel>
           <button
             type="button"
             onClick={() => handleLoadReplay()}
-            disabled={replayCodeInput.trim() === ""}
+            disabled={isSyncedFollower || replayCodeInput.trim() === ""}
             className={`h-[44px] rounded-[8px] text-[13px] leading-[20px] font-medium transition-colors ${
-              replayCodeInput.trim() === ""
+              isSyncedFollower || replayCodeInput.trim() === ""
                 ? "bg-[#2e3439] text-white/30 cursor-not-allowed"
                 : "bg-[#f4db50] text-[#202427] hover:bg-[#f9e278]"
             }`}
@@ -2579,8 +2948,9 @@ export default function Page() {
               <FieldLabel label={t("replay.world")}>
                 <select
                   value={effectiveMapConfig.key}
+                  disabled={isSyncedFollower}
                   onChange={(e) => setReplayMapOverride(e.target.value)}
-                  className="h-[36px] bg-[#14181a] border border-[#2e3439] rounded-[8px] px-3 text-[13px] text-[#fafafa] focus:outline-none focus:border-[#f4db50]"
+                  className="h-[36px] bg-[#14181a] border border-[#2e3439] rounded-[8px] px-3 text-[13px] text-[#fafafa] focus:outline-none focus:border-[#f4db50] disabled:bg-[#14181a]/70 disabled:text-white/40 disabled:cursor-not-allowed"
                 >
                   {MAPS.map((m) => (
                     <option key={m.key} value={m.key}>
@@ -2600,7 +2970,13 @@ export default function Page() {
               <MaskedTimeInput
                 valueMs={playbackTime}
                 maxMs={replayIdx.durationMs}
-                onCommit={setPlaybackTime}
+                disabled={isSyncedFollower}
+                onCommit={(v) => {
+                  setPlaybackTime(v);
+                  if (debriefSession?.isHost && debriefSyncEnabled) {
+                    syncSenderRef.current?.sendState(buildSyncSnapshot(true, v));
+                  }
+                }}
                 ariaLabel={t("replay.currentTime")}
               />
               <span className="text-[12px] leading-none text-white/60">/</span>
@@ -2612,18 +2988,26 @@ export default function Page() {
               <SkipButton
                 label="-10s"
                 ariaLabel={t("replay.skipBack")}
-                onClick={() =>
-                  setPlaybackTime((t) => Math.max(0, t - 10_000))
-                }
+                disabled={isSyncedFollower}
+                onClick={() => {
+                  const next = Math.max(0, playbackTime - 10_000);
+                  setPlaybackTime(next);
+                  if (debriefSession?.isHost && debriefSyncEnabled) {
+                    syncSenderRef.current?.sendState(buildSyncSnapshot(true, next));
+                  }
+                }}
               />
               <SkipButton
                 label="+10s"
                 ariaLabel={t("replay.skipForward")}
-                onClick={() =>
-                  setPlaybackTime((t) =>
-                    Math.min(replayIdx.durationMs, t + 10_000),
-                  )
-                }
+                disabled={isSyncedFollower}
+                onClick={() => {
+                  const next = Math.min(replayIdx.durationMs, playbackTime + 10_000);
+                  setPlaybackTime(next);
+                  if (debriefSession?.isHost && debriefSyncEnabled) {
+                    syncSenderRef.current?.sendState(buildSyncSnapshot(true, next));
+                  }
+                }}
               />
             </div>
           </div>
@@ -2634,10 +3018,28 @@ export default function Page() {
             min={0}
             max={Math.max(1, replayIdx.durationMs)}
             step={1}
+            disabled={isSyncedFollower}
             value={Math.min(playbackTime, replayIdx.durationMs)}
             onChange={(e) => {
               const v = Number(e.target.value);
-              if (Number.isFinite(v)) setPlaybackTime(v);
+              if (Number.isFinite(v)) {
+                setPlaybackTime(v);
+                if (debriefSession?.isHost && debriefSyncEnabled) {
+                  const now = performance.now();
+                  if (now - lastSeekSendRef.current >= 100) {
+                    lastSeekSendRef.current = now;
+                    syncSenderRef.current?.sendState(buildSyncSnapshot(true, v));
+                  }
+                }
+              }
+            }}
+            onPointerUp={(e) => {
+              if (debriefSession?.isHost && debriefSyncEnabled) {
+                const v = Number(e.currentTarget.value);
+                if (Number.isFinite(v)) {
+                  syncSenderRef.current?.sendState(buildSyncSnapshot(true, v));
+                }
+              }
             }}
             aria-label={t("replay.currentTime")}
             style={sliderProgressStyle(
@@ -2652,12 +3054,17 @@ export default function Page() {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={isSyncedFollower}
               onClick={() => {
                 if (!replayIdx) return;
                 if (playbackTime >= replayIdx.durationMs) setPlaybackTime(0);
                 setPlaybackPlaying((v) => !v);
               }}
-              className="flex-1 h-[44px] rounded-[6px] bg-[#f4db50] text-[#202427] text-[12px] leading-[20px] font-medium hover:bg-[#f9e278] transition-colors"
+              className={`flex-1 h-[44px] rounded-[6px] text-[12px] leading-[20px] font-medium transition-colors ${
+                isSyncedFollower
+                  ? "bg-[#2e3439] text-white/30 cursor-not-allowed"
+                  : "bg-[#f4db50] text-[#202427] hover:bg-[#f9e278]"
+              }`}
             >
               {playbackPlaying ? t("replay.pause") : t("replay.play")}
             </button>
@@ -2665,6 +3072,7 @@ export default function Page() {
               speeds={REPLAY_SPEEDS}
               current={playbackSpeed}
               onPick={setPlaybackSpeed}
+              disabled={isSyncedFollower}
               ariaLabel={t("replay.speed")}
             />
           </div>
@@ -2683,9 +3091,14 @@ export default function Page() {
                 <Toggle
                   checked={showNames}
                   onChange={setShowNames}
+                  disabled={isSyncedFollower}
                   ariaLabel={t("replay.showNames")}
                 />
-                <span className="text-[12px] leading-[20px] font-medium text-white">
+                <span
+                  className={`text-[12px] leading-[20px] font-medium ${
+                    isSyncedFollower ? "text-white/40" : "text-white"
+                  }`}
+                >
                   {t("replay.showNames")}
                 </span>
               </div>
@@ -2703,9 +3116,14 @@ export default function Page() {
                   <Toggle
                     checked={showPlan}
                     onChange={setShowPlan}
+                    disabled={isSyncedFollower}
                     ariaLabel={t("replay.showPlan")}
                   />
-                  <span className="text-[12px] leading-[20px] font-medium text-white">
+                  <span
+                    className={`text-[12px] leading-[20px] font-medium ${
+                      isSyncedFollower ? "text-white/40" : "text-white"
+                    }`}
+                  >
                     {t("replay.showPlan")}
                   </span>
                 </div>
@@ -2719,6 +3137,7 @@ export default function Page() {
                       min={20}
                       max={100}
                       step={1}
+                      disabled={isSyncedFollower}
                       value={Math.round(planOpacity * 100)}
                       onChange={(e) =>
                         setPlanOpacity(Number(e.target.value) / 100)
@@ -2734,6 +3153,7 @@ export default function Page() {
                     />
                     <input
                       type="text"
+                      disabled={isSyncedFollower}
                       value={replayPlanCodeInput}
                       onChange={(e) =>
                         setReplayPlanCodeInput(e.target.value.toUpperCase())
@@ -2747,7 +3167,7 @@ export default function Page() {
                       placeholder={t("replay.planCode.placeholder")}
                       maxLength={16}
                       aria-label={t("replay.showPlan")}
-                      className="h-[32px] w-[72px] bg-[#14181a] border border-[#2e3439] rounded-[4px] px-3 text-center text-[12px] leading-none text-white/60 font-mono focus:outline-none focus:border-[#f4db50] placeholder:text-white/30"
+                      className="h-[32px] w-[72px] bg-[#14181a] border border-[#2e3439] rounded-[4px] px-3 text-center text-[12px] leading-none text-white/60 font-mono focus:outline-none focus:border-[#f4db50] placeholder:text-white/30 disabled:bg-[#14181a]/70 disabled:border-[#2e3439]/70 disabled:text-white/35 disabled:cursor-not-allowed"
                     />
                   </>
                 )}
@@ -2851,15 +3271,17 @@ export default function Page() {
           rulerMode={rulerMode}
           radial={radial}
           cursorMode={
-            mode === "replay"
-              ? tool === "ruler"
-                ? "aggressive"
-                : "off"
-              : tool === "line" || tool === "ruler"
-                ? "aggressive"
-                : tool === "marker"
-                  ? "container"
+            ctrlPointerActive
+              ? "aggressive"
+              : mode === "replay"
+                ? tool === "ruler"
+                  ? "aggressive"
                   : "off"
+                : tool === "line" || tool === "ruler"
+                  ? "aggressive"
+                  : tool === "marker"
+                    ? "container"
+                    : "off"
           }
           linesInteractive={mode !== "replay" && tool !== "line" && tool !== "ruler"}
           markersInteractive={mode !== "replay" && tool === "marker"}
@@ -2874,12 +3296,21 @@ export default function Page() {
           onDeleteMarker={deleteSelected}
           onRotateMarker={setRotation}
           onHeightmapChange={setLosSampler}
-          onApi={(api) => (mapApi2d.current = api)}
+          onApi={(api) => {
+            mapApi2d.current = api;
+            if (!view3DRef.current && pendingSyncCameraRef.current && api.setView) {
+              api.setView(pendingSyncCameraRef.current, false);
+              pendingSyncCameraRef.current = null;
+            }
+          }}
           view3D={view3D}
           onToggleView={() => setView3D(!view3D)}
           satLayer={satLayer}
           onToggleSat={toggleSat}
           rightOffset={!!debriefSession}
+          interactionLocked={isSyncedFollower}
+          onCameraChange={handleMapCameraChange}
+          debriefPointer={debriefPointer}
         />}
         </div>
         {view3D && (
@@ -2894,15 +3325,17 @@ export default function Page() {
             rulerMode={rulerMode}
             planOpacity={mode === "replay" && showPlan ? planOpacity : 1}
             cursorMode={
-              mode === "replay"
-                ? tool === "ruler"
-                  ? "aggressive"
-                  : "off"
-                : tool === "line" || tool === "ruler"
-                  ? "aggressive"
-                  : tool === "marker"
-                    ? "container"
+              ctrlPointerActive
+                ? "aggressive"
+                : mode === "replay"
+                  ? tool === "ruler"
+                    ? "aggressive"
                     : "off"
+                  : tool === "line" || tool === "ruler"
+                    ? "aggressive"
+                    : tool === "marker"
+                      ? "container"
+                      : "off"
             }
             linesInteractive={mode !== "replay" && tool !== "line" && tool !== "ruler"}
             markersInteractive={mode !== "replay" && tool === "marker"}
@@ -2920,12 +3353,21 @@ export default function Page() {
             replayVehicles={replayVehicles}
             mapFocus={mapFocus}
             initialView={enterViewRef.current}
-            onApi={(api) => (mapApi3d.current = api)}
+            onApi={(api) => {
+              mapApi3d.current = api;
+              if (view3DRef.current && pendingSyncCameraRef.current && api.setView) {
+                api.setView(pendingSyncCameraRef.current, false);
+                pendingSyncCameraRef.current = null;
+              }
+            }}
             view3D
             onToggleView={() => setView3D(false)}
             satLayer={satLayer}
             onToggleSat={toggleSat}
             rightOffset={!!debriefSession}
+            interactionLocked={isSyncedFollower}
+            onCameraChange={handleMapCameraChange}
+            debriefPointer={debriefPointer}
           />
         )}
 
@@ -2945,6 +3387,7 @@ export default function Page() {
             <ModeToggle
               current={mode}
               labels={{ plan: t("mode.plan"), replay: t("mode.replay") }}
+              disabled={isSyncedFollower}
               onPick={switchMode}
             />
           </div>
@@ -3109,9 +3552,25 @@ export default function Page() {
           </div>
         )}
 
+        {isSyncedFollower && (
+          <div className="hidden md:flex pointer-events-auto bg-[#202427] border border-[#f4db50]/40 rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] items-start gap-2.5 shrink-0">
+            <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1.5 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] leading-[18px] font-medium text-[#f4db50]">
+                {t("debrief.sync.bannerTitle", {
+                  host: debriefSyncHostName || "Admin",
+                })}
+              </div>
+              <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
+                {t("debrief.sync.bannerBody")}
+              </div>
+            </div>
+          </div>
+        )}
+
         {mode === "replay" && replayPanelBody && (
           <div
-            className={`hidden md:flex pointer-events-auto bg-[#202427] rounded-[12px] p-5 flex-col gap-4 shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] ${
+            className={`hidden md:flex bg-[#202427] rounded-[12px] p-5 flex-col gap-4 shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] pointer-events-auto ${
               // Allow internal scroll on tiny viewports but don't fight the
               // event log for vertical space when it's expanded.
               eventLogExpanded && replay && replayIdx
@@ -3132,7 +3591,7 @@ export default function Page() {
             and the log would crowd the playback controls). */}
         {mode === "replay" && replay && replayIdx && (
           <div
-            className={`hidden md:flex pointer-events-auto flex-col ${
+            className={`hidden md:flex flex-col pointer-events-auto ${
               eventLogExpanded ? "flex-1 min-h-0" : "shrink-0"
             }`}
           >
@@ -3142,6 +3601,7 @@ export default function Page() {
               onPickEvent={handleEventLogPick}
               expanded={eventLogExpanded}
               onToggleExpanded={() => setEventLogExpanded((v) => !v)}
+              readOnly={isSyncedFollower}
             />
           </div>
         )}
@@ -3239,7 +3699,30 @@ export default function Page() {
               willChange: "transform",
             }}
           >
-            {currentPanelBody}
+            {isSyncedFollower && (
+              <div className="rounded-[8px] bg-[#14181a] border border-[#f4db50]/40 px-3 py-2 flex items-start gap-2">
+                <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] font-medium text-[#f4db50]">
+                    {t("debrief.sync.bannerTitle", {
+                      host: debriefSyncHostName || "Admin",
+                    })}
+                  </div>
+                  <div className="text-[11px] text-white/60">
+                    {t("debrief.sync.bannerBody")}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div
+              className={
+                isSyncedFollower && mode === "plan"
+                  ? "pointer-events-none select-none flex flex-col gap-4"
+                  : "flex flex-col gap-4"
+              }
+            >
+              {currentPanelBody}
+            </div>
           </div>
         </>
       )}
@@ -3289,6 +3772,16 @@ export default function Page() {
           session={debriefSession}
           onCopyLink={() => copyDebriefLink(debriefSession.code)}
           onLeave={handleDebriefLeave}
+          syncEnabled={debriefSyncEnabled}
+          onToggleSync={handleToggleDebriefSync}
+          onSyncSenderReady={(sender) => {
+            syncSenderRef.current = sender;
+            if (sender && debriefSession.isHost && debriefSyncEnabled) {
+              sender.sendState(buildSyncSnapshotRef.current());
+            }
+          }}
+          onReceiveSyncPacket={handleReceiveSyncPacket}
+          onHostPresenceChange={handleHostPresenceChange}
         />
       )}
 
@@ -3682,28 +4175,44 @@ function Toggle({
   checked,
   onChange,
   ariaLabel,
+  disabled = false,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-disabled={disabled}
       aria-label={ariaLabel}
-      onClick={() => onChange(!checked)}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onChange(!checked);
+      }}
       className={`relative h-[16px] w-[28px] rounded-full transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#f4db50] focus-visible:ring-offset-2 focus-visible:ring-offset-[#202427] ${
-        checked ? "bg-[rgba(244,219,80,0.24)]" : "bg-[#2e3439]"
+        disabled
+          ? checked
+            ? "bg-white/15 cursor-not-allowed"
+            : "bg-[#2e3439]/60 cursor-not-allowed"
+          : checked
+            ? "bg-[rgba(244,219,80,0.24)]"
+            : "bg-[#2e3439]"
       }`}
     >
       <span
         aria-hidden
         className={`absolute top-0 left-0 size-[16px] rounded-full transition-[transform,background-color] duration-150 ${
-          checked
-            ? "translate-x-[12px] bg-[#f4db50]"
-            : "translate-x-0 bg-[#abaeb0]"
+          disabled
+            ? checked
+              ? "translate-x-[12px] bg-white/40"
+              : "translate-x-0 bg-white/25"
+            : checked
+              ? "translate-x-[12px] bg-[#f4db50]"
+              : "translate-x-0 bg-[#abaeb0]"
         }`}
       />
     </button>
@@ -3718,11 +4227,13 @@ function SegmentedSpeed({
   current,
   onPick,
   ariaLabel,
+  disabled = false,
 }: {
   speeds: readonly number[];
   current: number;
   onPick: (n: number) => void;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   return (
     <div
@@ -3738,11 +4249,19 @@ function SegmentedSpeed({
             type="button"
             role="radio"
             aria-checked={active}
-            onClick={() => onPick(s)}
+            aria-disabled={disabled}
+            disabled={disabled}
+            onClick={() => {
+              if (!disabled) onPick(s);
+            }}
             className={`w-[36px] h-full px-3 py-1.5 rounded-[4px] text-[12px] leading-[20px] font-medium transition-colors flex items-center justify-center ${
-              active
-                ? "bg-white/60 text-[#202427]"
-                : "text-white hover:text-white/80"
+              disabled
+                ? active
+                  ? "bg-white/20 text-white/50 cursor-not-allowed"
+                  : "text-white/25 cursor-not-allowed"
+                : active
+                  ? "bg-white/60 text-[#202427]"
+                  : "text-white hover:text-white/80"
             }`}
           >
             {s}x
@@ -3764,11 +4283,13 @@ function MaskedTimeInput({
   maxMs,
   onCommit,
   ariaLabel,
+  disabled = false,
 }: {
   valueMs: number;
   maxMs: number;
   onCommit: (ms: number) => void;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -3788,7 +4309,7 @@ function MaskedTimeInput({
     return `${minutes}:${seconds}`;
   }
 
-  const display = editing ? formatDigits(draft) : formatMs(valueMs);
+  const display = !disabled && editing ? formatDigits(draft) : formatMs(valueMs);
 
   function commit() {
     if (!editing) return;
@@ -3809,8 +4330,10 @@ function MaskedTimeInput({
       type="text"
       inputMode="numeric"
       aria-label={ariaLabel}
+      disabled={disabled}
       value={display}
       onFocus={(e) => {
+        if (disabled) return;
         setEditing(true);
         setDraft("");
         // Select-all so a fresh edit starts cleanly without the user having
@@ -3833,7 +4356,11 @@ function MaskedTimeInput({
         const v = e.target.value.replace(/\D/g, "").slice(0, 6);
         setDraft(v);
       }}
-      className="h-[32px] w-[64px] bg-[#14181a] border border-[#2e3439] rounded-[4px] px-3 text-center text-[12px] leading-none text-white font-mono focus:outline-none focus:border-[#f4db50]"
+      className={`h-[32px] w-[64px] border rounded-[4px] px-3 text-center text-[12px] leading-none font-mono focus:outline-none ${
+        disabled
+          ? "bg-[#14181a]/70 border-[#2e3439]/70 text-white/45 cursor-not-allowed"
+          : "bg-[#14181a] border-[#2e3439] text-white focus:border-[#f4db50]"
+      }`}
     />
   );
 }
@@ -3849,6 +4376,7 @@ function ReplayIconButton({
   onClick,
   label,
   variant = "neutral",
+  disabled = false,
 }: {
   iconSrc?: string;
   iconSize?: number;
@@ -3856,26 +4384,34 @@ function ReplayIconButton({
   onClick: () => void;
   label: string;
   variant?: "neutral" | "yellow";
+  disabled?: boolean;
 }) {
   const defaultColor = variant === "yellow" ? "#202427" : "#f4db50";
   return (
     <button
       type="button"
-      onClick={onClick}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onClick();
+      }}
       title={label}
       aria-label={label}
       className={`size-[32px] flex items-center justify-center rounded-[4px] transition-colors ${
-        variant === "yellow"
-          ? "bg-[#f4db50] hover:bg-[#f9e278]"
-          : "bg-[#2e3439] hover:bg-[#3a4249]"
+        disabled
+          ? "bg-[#2e3439]/55 cursor-not-allowed"
+          : variant === "yellow"
+            ? "bg-[#f4db50] hover:bg-[#f9e278]"
+            : "bg-[#2e3439] hover:bg-[#3a4249]"
       }`}
     >
       {iconSrc && (
-        <MaskIcon
-          src={iconSrc}
-          size={iconSize ?? 12}
-          color={iconColor ?? defaultColor}
-        />
+        <span className={disabled ? "opacity-35 flex" : "flex"}>
+          <MaskIcon
+            src={iconSrc}
+            size={iconSize ?? 12}
+            color={iconColor ?? defaultColor}
+          />
+        </span>
       )}
     </button>
   );
@@ -3886,17 +4422,26 @@ function SkipButton({
   label,
   onClick,
   ariaLabel,
+  disabled = false,
 }: {
   label: string;
   onClick: () => void;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
-      onClick={onClick}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onClick();
+      }}
       aria-label={ariaLabel}
-      className="h-[32px] w-[42px] flex items-center justify-center rounded-[4px] bg-[#2e3439] text-white text-[12px] leading-[20px] font-medium hover:bg-[#3a4249] transition-colors"
+      className={`h-[32px] w-[42px] flex items-center justify-center rounded-[4px] text-[12px] leading-[20px] font-medium transition-colors ${
+        disabled
+          ? "bg-[#2e3439]/55 text-white/30 cursor-not-allowed"
+          : "bg-[#2e3439] text-white hover:bg-[#3a4249]"
+      }`}
     >
       {label}
     </button>
@@ -3910,10 +4455,12 @@ function ModeToggle({
   current,
   labels,
   onPick,
+  disabled = false,
 }: {
   current: "plan" | "replay";
   labels: { plan: string; replay: string };
   onPick: (m: "plan" | "replay") => void;
+  disabled?: boolean;
 }) {
   return (
     <div className="h-[40px] rounded-[8px] bg-[#2e3439] p-1 flex items-center gap-1 shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] shrink-0">
@@ -3923,11 +4470,18 @@ function ModeToggle({
           <button
             key={m}
             type="button"
-            onClick={() => onPick(m)}
+            disabled={disabled}
+            onClick={() => {
+              if (!disabled) onPick(m);
+            }}
             className={`h-full px-3 rounded-[6px] text-[12px] leading-[20px] font-medium flex items-center transition-colors ${
-              active
-                ? "bg-[#f4db50] text-[#202427]"
-                : "text-white/60 hover:text-white"
+              disabled
+                ? active
+                  ? "bg-[#3a4249] text-white/45 cursor-not-allowed"
+                  : "text-white/25 cursor-not-allowed"
+                : active
+                  ? "bg-[#f4db50] text-[#202427]"
+                  : "text-white/60 hover:text-white"
             }`}
           >
             <span>{labels[m]}</span>
@@ -4437,24 +4991,35 @@ function DarkInput({
   onChange,
   onBlur,
   placeholder,
+  disabled = false,
 }: {
   value: string;
   onChange: (v: string) => void;
   onBlur?: () => void;
   placeholder?: string;
+  disabled?: boolean;
 }) {
   return (
-    <div className="bg-[#14181a] border border-[#2e3439] rounded-[4px] h-[44px] flex items-center gap-2 p-3 w-full">
+    <div
+      className={`border rounded-[4px] h-[44px] flex items-center gap-2 p-3 w-full ${
+        disabled
+          ? "bg-[#14181a]/70 border-[#2e3439]/70 cursor-not-allowed"
+          : "bg-[#14181a] border-[#2e3439]"
+      }`}
+    >
       <input
         type="text"
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
         onBlur={onBlur}
         placeholder={placeholder}
         maxLength={32}
-        className="flex-1 min-w-0 bg-transparent text-[14px] leading-[20px] text-[#fafafa] placeholder:text-[#fafafa]/30 focus:outline-none"
+        className={`flex-1 min-w-0 bg-transparent text-[14px] leading-[20px] placeholder:text-[#fafafa]/30 focus:outline-none ${
+          disabled ? "text-white/40 cursor-not-allowed" : "text-[#fafafa]"
+        }`}
       />
-      {value && (
+      {value && !disabled && (
         <button
           type="button"
           // onMouseDown instead of onClick: the input's onBlur runs before

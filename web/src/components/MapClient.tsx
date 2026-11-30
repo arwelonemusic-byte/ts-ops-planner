@@ -29,6 +29,7 @@ import {
   replayVehicleBadgeHtml,
 } from "@/lib/replayMarkers";
 import type { VehicleKind } from "@/lib/replay";
+import type { DebriefCameraState, DebriefPointer } from "@/lib/debrief";
 
 type RenderableBase = {
   id: string;
@@ -251,7 +252,8 @@ export type ClickPoint = { worldX: number; worldY: number };
 export type MapApi = {
   /** Null while the map is hidden (display:none) — a 0-size Leaflet map
    *  reports a garbage viewport that would poison the 3D handoff. */
-  getView: () => { x: number; z: number; radius: number } | null;
+  getView: () => DebriefCameraState | null;
+  setView?: (cam: DebriefCameraState, animate?: boolean) => void;
   fitWholeMap: () => void;
   /** Frame a world-coords box (2D only — the embed opens on the plan). */
   fitArea?: (minX: number, minY: number, maxX: number, maxY: number) => void;
@@ -263,40 +265,151 @@ function ApiBridge({
   mapRef,
   onApiRef,
   bounds,
+  applyingRemoteRef,
 }: {
   mapRef: React.MutableRefObject<L.Map | null>;
   onApiRef: React.MutableRefObject<((api: MapApi) => void) | undefined>;
   bounds: LatLngBoundsLiteral;
+  applyingRemoteRef: React.MutableRefObject<boolean>;
 }) {
   const map = useMap();
   useEffect(() => {
     mapRef.current = map;
     onApiRef.current?.({
       getView: () => {
-        const size = map.getSize();
-        if (!size.x || !size.y) return null;
-        const c = map.getCenter();
-        const b = map.getBounds();
-        const radius =
-          Math.min(b.getEast() - b.getWest(), b.getNorth() - b.getSouth()) / 2;
-        return { x: c.lng, z: c.lat, radius };
+        if (mapRef.current !== map) return null;
+        if (!(map as unknown as { _loaded?: boolean })._loaded) return null;
+        try {
+          const size = map.getSize();
+          if (!size.x || !size.y) return null;
+          const c = map.getCenter();
+          const b = map.getBounds();
+          const radius =
+            Math.min(b.getEast() - b.getWest(), b.getNorth() - b.getSouth()) / 2;
+          return { x: c.lng, z: c.lat, radius };
+        } catch {
+          return null;
+        }
       },
-      fitWholeMap: () => map.fitBounds(bounds, { padding: [20, 20] }),
-      fitArea: (minX, minY, maxX, maxY) =>
+      setView: (cam, animate = false) => {
+        if (mapRef.current !== map) return;
+        if (!(map as unknown as { _loaded?: boolean })._loaded) return;
+        applyingRemoteRef.current = true;
+        try {
+          const size = map.getSize();
+          if (!size.x || !size.y) return;
+          const minDim = Math.min(size.x, size.y);
+          const zoom = Math.max(
+            -6,
+            Math.min(4, Math.log2(minDim / (2 * Math.max(10, cam.radius)))),
+          );
+          map.setView([cam.z, cam.x], zoom, {
+            animate: Boolean(animate),
+            duration: 0.12,
+          });
+        } catch {
+          // ignore stale or tearing-down Leaflet instance
+        } finally {
+          window.setTimeout(() => {
+            applyingRemoteRef.current = false;
+          }, 0);
+        }
+      },
+      fitWholeMap: () => {
+        if (mapRef.current !== map) return;
+        map.fitBounds(bounds, { padding: [20, 20] });
+      },
+      fitArea: (minX, minY, maxX, maxY) => {
+        if (mapRef.current !== map) return;
         map.fitBounds(
           [
             [minY, minX],
             [maxY, maxX],
           ],
           { padding: [40, 40] },
-        ),
+        );
+      },
     });
     return () => {
       if (mapRef.current === map) mapRef.current = null;
     };
-  }, [map, mapRef, onApiRef, bounds]);
+  }, [map, mapRef, onApiRef, bounds, applyingRemoteRef]);
   return null;
 }
+
+function InteractionLock({ locked }: { locked: boolean }) {
+  const map = useMap();
+  useEffect(() => {
+    const container = map.getContainer();
+    if (locked) {
+      map.dragging.disable();
+      map.scrollWheelZoom.disable();
+      map.touchZoom.disable();
+      map.boxZoom.disable();
+      map.keyboard.disable();
+      container.style.cursor = "default";
+    } else {
+      map.dragging.enable();
+      map.scrollWheelZoom.enable();
+      map.touchZoom.enable();
+      map.boxZoom.enable();
+      map.keyboard.enable();
+      container.style.cursor = "";
+    }
+  }, [map, locked]);
+  return null;
+}
+
+function CameraSyncEmitter({
+  locked,
+  applyingRemoteRef,
+  onCameraChangeRef,
+}: {
+  locked: boolean;
+  applyingRemoteRef: React.MutableRefObject<boolean>;
+  onCameraChangeRef: React.MutableRefObject<
+    ((cam: DebriefCameraState, final: boolean) => void) | undefined
+  >;
+}) {
+  const map = useMap();
+  useEffect(() => {
+    const emit = (final: boolean) => {
+      if (locked || applyingRemoteRef.current) return;
+      if (!(map as unknown as { _loaded?: boolean })._loaded) return;
+      try {
+        const size = map.getSize();
+        if (!size.x || !size.y) return;
+        const c = map.getCenter();
+        const b = map.getBounds();
+        const radius =
+          Math.min(b.getEast() - b.getWest(), b.getNorth() - b.getSouth()) / 2;
+        onCameraChangeRef.current?.({ x: c.lng, z: c.lat, radius }, final);
+      } catch {
+        // ignore stale or tearing-down Leaflet instance
+      }
+    };
+    const onMove = () => emit(false);
+    const onEnd = () => emit(true);
+    map.on("move", onMove);
+    map.on("zoom", onMove);
+    map.on("moveend", onEnd);
+    map.on("zoomend", onEnd);
+    return () => {
+      map.off("move", onMove);
+      map.off("zoom", onMove);
+      map.off("moveend", onEnd);
+      map.off("zoomend", onEnd);
+    };
+  }, [map, locked, applyingRemoteRef, onCameraChangeRef]);
+  return null;
+}
+
+const DEBRIEF_POINTER_ICON = new DivIcon({
+  className: "",
+  html: `<div class="ts-debrief-pointer"><div class="ts-debrief-pointer-ring"></div><div class="ts-debrief-pointer-dot"></div></div>`,
+  iconSize: [0, 0],
+  iconAnchor: [0, 0],
+});
 
 function ClickCapture({
   onClick,
@@ -1187,6 +1300,9 @@ export default function MapClient({
   onToggleSat,
   showControls = false,
   rightOffset = false,
+  interactionLocked = false,
+  onCameraChange,
+  debriefPointer = null,
 }: {
   mapConfig: MapConfig;
   /** Global web-only marker-label text color. "black" reads on light terrain;
@@ -1274,12 +1390,23 @@ export default function MapClient({
   showControls?: boolean;
   /** Shift top-right controls left when the right-side Debrief panel is open. */
   rightOffset?: boolean;
+  /** Lock pan/zoom/HUD when synced to a Debrief host. */
+  interactionLocked?: boolean;
+  /** Fires when the local user pans or zooms the 2D map. */
+  onCameraChange?: (cam: DebriefCameraState, final: boolean) => void;
+  /** Live glowing pointer broadcast by the Debrief host while holding Ctrl. */
+  debriefPointer?: DebriefPointer | null;
 }) {
   const selectedMarker = markers.find((m) => m.selected) ?? null;
   const [zoom, setZoom] = useState<number>(-4);
   // Live Leaflet map handle for the HUD buttons (outside the MapContainer
   // tree, so useMap() isn't available there). Set by ApiBridge.
   const mapInstRef = useRef<L.Map | null>(null);
+  const applyingRemoteRef = useRef(false);
+  const onCameraChangeRef = useRef(onCameraChange);
+  useEffect(() => {
+    onCameraChangeRef.current = onCameraChange;
+  });
   // Ref-wrapped so an inline onApi prop doesn't re-run ApiBridge's effect
   // every render. (ApiBridge publishes on mount from the initial value;
   // this effect keeps the ref fresh for any later re-publish.)
@@ -1359,7 +1486,18 @@ export default function MapClient({
       style={{ width: "100%", height: "100%", background: "#0f172a" }}
     >
       <CrosshairClass mode={cursorMode} />
-      <ApiBridge mapRef={mapInstRef} onApiRef={onApiRef} bounds={worldBounds} />
+      <ApiBridge
+        mapRef={mapInstRef}
+        onApiRef={onApiRef}
+        bounds={worldBounds}
+        applyingRemoteRef={applyingRemoteRef}
+      />
+      <InteractionLock locked={interactionLocked} />
+      <CameraSyncEmitter
+        locked={interactionLocked}
+        applyingRemoteRef={applyingRemoteRef}
+        onCameraChangeRef={onCameraChangeRef}
+      />
       <MapFocusEffect focus={mapFocus} />
       {mapConfig.tilePattern && mapConfig.tileMaxZoom !== undefined ? (
         // Pyramid layout: pyramid-z=0 is the whole map in one 256px tile and
@@ -1628,12 +1766,26 @@ export default function MapClient({
           onRotate={onRotateMarker}
         />
       )}
+
+      <Pane
+        name="ts-debrief-pointer"
+        style={{ zIndex: 900, pointerEvents: "none" }}
+      >
+        {debriefPointer && (
+          <Marker
+            position={[debriefPointer.worldY, debriefPointer.worldX]}
+            icon={DEBRIEF_POINTER_ICON}
+            interactive={false}
+            pane="ts-debrief-pointer"
+          />
+        )}
+      </Pane>
     </MapContainer>
 
     {/* Top-right HUD (zoom ± / fit / 3D). A sibling of MapContainer, not a
         child — Leaflet would swallow its pointer events otherwise. Replaces
         the old Leaflet ZoomControl. */}
-    {(onToggleView || showControls) && (
+    {(onToggleView || showControls) && !interactionLocked && (
       <MapViewControls
         onZoomIn={() => mapInstRef.current?.zoomIn()}
         onZoomOut={() => mapInstRef.current?.zoomOut()}
