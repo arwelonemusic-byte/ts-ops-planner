@@ -1812,6 +1812,13 @@ export default function Page() {
   const switchMode = useCallback(
     (next: "plan" | "replay") => {
       if (next === mode) return;
+      if (next === "plan" && isSyncDriverRef.current) {
+        setDebriefSyncEnabled(false);
+        setDebriefSyncDriverId(null);
+        debriefSyncDriverIdRef.current = null;
+        setDebriefPointer(null);
+        syncSenderRef.current?.sendState(buildSyncSnapshotRef.current(false));
+      }
       setMode(next);
       if (next === "replay") {
         setSelectedId(null);
@@ -2025,6 +2032,7 @@ export default function Page() {
   buildSyncSnapshotRef.current = buildSyncSnapshot;
 
   function handleToggleDebriefSync(next: boolean) {
+    if (next && mode !== "replay") return;
     setDebriefSyncEnabled(next);
     if (next) {
       const id = debriefSession?.identity ?? null;
@@ -2059,8 +2067,8 @@ export default function Page() {
       }
 
       pendingSyncStateRef.current = state;
-      if (state.mode !== mode) {
-        switchMode(state.mode);
+      if (mode !== "replay") {
+        switchMode("replay");
       }
 
       if (
@@ -2206,7 +2214,7 @@ export default function Page() {
 
   // Broadcast discrete state changes from host whenever sync is active.
   useEffect(() => {
-    if (!isSyncDriver) return;
+    if (!isSyncDriver || mode !== "replay") return;
     syncSenderRef.current?.sendState(buildSyncSnapshotRef.current());
   }, [
     isSyncDriver,
@@ -3622,20 +3630,7 @@ export default function Page() {
                   }}
                   onPickMode={(m) => {
                     setMenuOpen(false);
-                    if (m !== mode) {
-                      setMode(m);
-                      // Cancel any plan-mode in-progress state when leaving plan,
-                      // and pause replay when leaving replay.
-                      if (m === "replay") {
-                        setSelectedId(null);
-                        setSelectedLineId(null);
-                        setDraftPoints([]);
-                        setRulerStart(null);
-                        setRulerEnd(null);
-                      } else {
-                        setPlaybackPlaying(false);
-                      }
-                    }
+                    if (!isSyncedFollower) switchMode(m);
                   }}
                   disabledClear={
                     markers.length +
@@ -3658,7 +3653,7 @@ export default function Page() {
 
         {/* Sync status / host toggle — sits right above whichever control panel
             is active on desktop. */}
-        {debriefSession?.isHost && (
+        {debriefSession?.isHost && mode === "replay" && (
           <div
             className={`hidden md:flex pointer-events-auto bg-[#202427] border rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] items-center justify-between gap-3 shrink-0 transition-colors ${
               debriefSyncEnabled ? "border-[#f4db50]/40" : "border-[#2e3439]"
@@ -3860,7 +3855,7 @@ export default function Page() {
               willChange: "transform",
             }}
           >
-            {debriefSession?.isHost && (
+            {debriefSession?.isHost && mode === "replay" && (
               <div
                 className={`rounded-[8px] bg-[#14181a] border px-3 py-2 flex items-center justify-between gap-2 ${
                   debriefSyncEnabled ? "border-[#f4db50]/40" : "border-[#2e3439]"
@@ -4043,7 +4038,7 @@ export default function Page() {
           selectedKey={mode}
           onPick={(k) => {
             setMenuPicker(null);
-            switchMode(k as "plan" | "replay");
+            if (!isSyncedFollower) switchMode(k as "plan" | "replay");
           }}
           onClose={() => setMenuPicker(null)}
         />
