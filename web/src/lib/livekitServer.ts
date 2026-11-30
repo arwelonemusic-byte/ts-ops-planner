@@ -33,6 +33,11 @@ export function isLiveKitConfigured(): boolean {
   );
 }
 
+/** Dev-only mock mode when LiveKit env vars are absent locally. */
+export function isDevMockDebrief(): boolean {
+  return process.env.NODE_ENV !== "production" && !isLiveKitConfigured();
+}
+
 export function getPublicLiveKitUrl(): string {
   return process.env.LIVEKIT_PUBLIC_URL ?? "";
 }

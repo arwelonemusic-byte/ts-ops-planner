@@ -3,6 +3,7 @@ import { TrackType } from "livekit-server-sdk";
 import { getViewer } from "@/lib/auth";
 import {
   getRoomService,
+  isDevMockDebrief,
   isLiveKitConfigured,
   normalizeDebriefCode,
   parseParticipantMeta,
@@ -16,7 +17,8 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ code: string }> },
 ) {
-  if (!isLiveKitConfigured()) {
+  const devMock = isDevMockDebrief();
+  if (!isLiveKitConfigured() && !devMock) {
     return NextResponse.json(
       { error: "not_configured" },
       { status: 503 },
@@ -29,6 +31,10 @@ export async function POST(
       { error: "forbidden" },
       { status: 403 },
     );
+  }
+
+  if (devMock) {
+    return NextResponse.json({ ok: true });
   }
 
   const { code: rawCode } = await context.params;

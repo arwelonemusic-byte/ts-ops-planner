@@ -4,6 +4,7 @@ import {
   createDebriefToken,
   getPublicLiveKitUrl,
   getRoomService,
+  isDevMockDebrief,
   isLiveKitConfigured,
   normalizeDebriefCode,
   parseRoomMeta,
@@ -17,7 +18,8 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ code: string }> },
 ) {
-  if (!isLiveKitConfigured()) {
+  const devMock = isDevMockDebrief();
+  if (!isLiveKitConfigured() && !devMock) {
     return NextResponse.json(
       { error: "not_configured" },
       { status: 503 },
@@ -30,6 +32,22 @@ export async function POST(
     return NextResponse.json(
       { error: "invalid_code" },
       { status: 400 },
+    );
+  }
+
+  if (devMock) {
+    const viewer = await getViewer();
+    return NextResponse.json(
+      {
+        code,
+        url: "mock://local",
+        token: "mock",
+        identity: viewer ? `discord:${viewer.discordId}` : "guest:dev",
+        isHost: Boolean(viewer?.isAdmin),
+        hardMuted: false,
+        mock: true,
+      },
+      { headers: { "Cache-Control": "no-store" } },
     );
   }
 

@@ -38,6 +38,7 @@ interface ParticipantView {
   isSpeaking: boolean;
   isMicMuted: boolean;
   hardMuted: boolean;
+  isDeafened: boolean;
 }
 
 function parseMeta(raw: string | undefined): ParsedMeta {
@@ -60,7 +61,7 @@ function isMicMutedFor(p: Participant): boolean {
   return pub.isMuted;
 }
 
-function toView(p: Participant): ParticipantView {
+function toView(p: Participant, isDeafened: boolean): ParticipantView {
   const meta = parseMeta(p.metadata);
   const canPublish = p.permissions?.canPublish ?? true;
   const hardMuted = meta.hardMuted || !canPublish;
@@ -73,7 +74,25 @@ function toView(p: Participant): ParticipantView {
     isSpeaking: p.isSpeaking,
     isMicMuted: isMicMutedFor(p),
     hardMuted,
+    isDeafened,
   };
+}
+
+function publishDeafenState(
+  room: Room,
+  deafened: boolean,
+  destinationIdentities?: string[],
+) {
+  const payload = new TextEncoder().encode(
+    JSON.stringify({ type: "deafen", deafened }),
+  );
+  room.localParticipant
+    .publishData(payload, {
+      reliable: true,
+      topic: "debrief-state",
+      ...(destinationIdentities ? { destinationIdentities } : {}),
+    })
+    .catch(() => {});
 }
 
 function sliderProgressStyle(
@@ -116,6 +135,87 @@ function supportsSinkId(): boolean {
   return "setSinkId" in HTMLMediaElement.prototype;
 }
 
+function buildMockParticipants(session: DebriefSession): ParticipantView[] {
+  return [
+    {
+      identity: session.identity,
+      name: "Galaxy",
+      isLocal: true,
+      isHost: session.isHost,
+      avatarUrl: null,
+      isSpeaking: false,
+      isMicMuted: session.hardMuted,
+      hardMuted: session.hardMuted,
+      isDeafened: false,
+    },
+    {
+      identity: "mock:vonscheer",
+      name: "VonScheer",
+      isLocal: false,
+      isHost: !session.isHost,
+      avatarUrl: null,
+      isSpeaking: true,
+      isMicMuted: false,
+      hardMuted: false,
+      isDeafened: false,
+    },
+    {
+      identity: "mock:kestrel",
+      name: "Kestrel",
+      isLocal: false,
+      isHost: false,
+      avatarUrl: null,
+      isSpeaking: false,
+      isMicMuted: false,
+      hardMuted: false,
+      isDeafened: false,
+    },
+    {
+      identity: "mock:sniper",
+      name: "Sniper",
+      isLocal: false,
+      isHost: false,
+      avatarUrl: null,
+      isSpeaking: false,
+      isMicMuted: true,
+      hardMuted: false,
+      isDeafened: false,
+    },
+    {
+      identity: "mock:guest",
+      name: "MockGuest",
+      isLocal: false,
+      isHost: false,
+      avatarUrl: null,
+      isSpeaking: false,
+      isMicMuted: false,
+      hardMuted: true,
+      isDeafened: false,
+    },
+    {
+      identity: "mock:ghost",
+      name: "Ghost",
+      isLocal: false,
+      isHost: false,
+      avatarUrl: null,
+      isSpeaking: false,
+      isMicMuted: true,
+      hardMuted: false,
+      isDeafened: true,
+    },
+  ];
+}
+
+const MOCK_INPUT_DEVICES = [
+  { deviceId: "mock-mic-1", groupId: "g1", kind: "audioinput", label: "Headset Mic (Mock)", toJSON: () => ({}) },
+  { deviceId: "mock-mic-2", groupId: "g2", kind: "audioinput", label: "Desktop Mic (Mock)", toJSON: () => ({}) },
+] as MediaDeviceInfo[];
+
+const MOCK_OUTPUT_DEVICES = [
+  { deviceId: "mock-spk-1", groupId: "g1", kind: "audiooutput", label: "Headphones (Mock)", toJSON: () => ({}) },
+  { deviceId: "mock-spk-2", groupId: "g2", kind: "audiooutput", label: "Speakers (Mock)", toJSON: () => ({}) },
+] as MediaDeviceInfo[];
+
 export function DebriefPanel({
   session,
   onCopyLink,
@@ -132,16 +232,21 @@ export function DebriefPanel({
     Map<string, { identity: string; track: RemoteAudioTrack; el: HTMLAudioElement }>
   >(new Map());
   const intentionalLeaveRef = useRef(false);
-  const preDeafenMicRef = useRef(true);
+  const selfMutedRef = useRef(false);
+  const remoteDeafenedRef = useRef<Set<string>>(new Set());
   const onLeaveRef = useRef(onLeave);
   useEffect(() => {
     onLeaveRef.current = onLeave;
   }, [onLeave]);
 
-  const [connState, setConnState] = useState<ConnectionState>(
-    ConnectionState.Connecting,
+  const isMock = Boolean(session.mock || session.url === "mock://local");
+
+  const [connState, setConnState] = useState<ConnectionState>(() =>
+    isMock ? ConnectionState.Connected : ConnectionState.Connecting,
   );
-  const [participants, setParticipants] = useState<ParticipantView[]>([]);
+  const [participants, setParticipants] = useState<ParticipantView[]>(() =>
+    isMock ? buildMockParticipants(session) : [],
+  );
   const [canPlaybackAudio, setCanPlaybackAudio] = useState(true);
   const [micMuted, setMicMuted] = useState(session.hardMuted);
   const [hardMuted, setHardMuted] = useState(session.hardMuted);
@@ -156,8 +261,13 @@ export function DebriefPanel({
   const [volumes, setVolumes] = useState<Record<string, number>>(() =>
     loadSavedVolumes(),
   );
-  const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>([]);
-  const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [localMuted, setLocalMuted] = useState<Record<string, boolean>>({});
+  const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>(() =>
+    isMock ? MOCK_INPUT_DEVICES : [],
+  );
+  const [outputDevices, setOutputDevices] = useState<MediaDeviceInfo[]>(() =>
+    isMock ? MOCK_OUTPUT_DEVICES : [],
+  );
   const [selectedInput, setSelectedInput] = useState("");
   const [selectedOutput, setSelectedOutput] = useState("");
   const sinkSupported = useMemo(() => supportsSinkId(), []);
@@ -170,12 +280,17 @@ export function DebriefPanel({
   useEffect(() => {
     volumesRef.current = volumes;
   }, [volumes]);
+  const localMutedRef = useRef(localMuted);
+  useEffect(() => {
+    localMutedRef.current = localMuted;
+  }, [localMuted]);
   const selectedOutputRef = useRef(selectedOutput);
   useEffect(() => {
     selectedOutputRef.current = selectedOutput;
   }, [selectedOutput]);
 
   const refreshDevices = useCallback(async () => {
+    if (isMock) return;
     try {
       const inputs = await Room.getLocalDevices("audioinput", false);
       setInputDevices(inputs);
@@ -186,14 +301,15 @@ export function DebriefPanel({
     } catch {
       // ignore device enumeration failures
     }
-  }, [sinkSupported]);
+  }, [isMock, sinkSupported]);
 
-  // Apply volume, deafen mute, and sinkId whenever those change.
+  // Apply volume, local mute, deafen mute, and sinkId whenever those change.
   useEffect(() => {
     for (const entry of audioElsRef.current.values()) {
       const vol = volumes[entry.identity] ?? 1;
-      entry.el.volume = deafened ? 0 : vol;
-      entry.el.muted = deafened;
+      const effectiveMuted = deafened || Boolean(localMuted[entry.identity]);
+      entry.el.volume = effectiveMuted ? 0 : vol;
+      entry.el.muted = effectiveMuted;
       if (
         sinkSupported &&
         selectedOutput &&
@@ -204,9 +320,10 @@ export function DebriefPanel({
           .catch(() => {});
       }
     }
-  }, [volumes, deafened, selectedOutput, sinkSupported]);
+  }, [volumes, localMuted, deafened, selectedOutput, sinkSupported]);
 
   useEffect(() => {
+    if (isMock) return;
     let cancelled = false;
     intentionalLeaveRef.current = false;
     const audioEls = audioElsRef.current;
@@ -225,8 +342,10 @@ export function DebriefPanel({
     const syncSnapshot = () => {
       if (cancelled) return;
       const list: ParticipantView[] = [
-        toView(room.localParticipant),
-        ...Array.from(room.remoteParticipants.values()).map(toView),
+        toView(room.localParticipant, deafenedRef.current),
+        ...Array.from(room.remoteParticipants.values()).map((p) =>
+          toView(p, remoteDeafenedRef.current.has(p.identity)),
+        ),
       ];
       list.sort((a, b) => {
         if (a.isHost !== b.isHost) return a.isHost ? -1 : 1;
@@ -250,8 +369,10 @@ export function DebriefPanel({
       const el = track.attach() as HTMLAudioElement;
       el.autoplay = true;
       const vol = volumesRef.current[participant.identity] ?? 1;
-      el.volume = deafenedRef.current ? 0 : vol;
-      el.muted = deafenedRef.current;
+      const effectiveMuted =
+        deafenedRef.current || Boolean(localMutedRef.current[participant.identity]);
+      el.volume = effectiveMuted ? 0 : vol;
+      el.muted = effectiveMuted;
       if (
         selectedOutputRef.current &&
         typeof (el as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }).setSinkId === "function"
@@ -289,8 +410,14 @@ export function DebriefPanel({
       .on(RoomEvent.AudioPlaybackStatusChanged, () => {
         if (!cancelled) setCanPlaybackAudio(room.canPlaybackAudio);
       })
-      .on(RoomEvent.ParticipantConnected, syncSnapshot)
+      .on(RoomEvent.ParticipantConnected, (p) => {
+        if (deafenedRef.current) {
+          publishDeafenState(room, true, [p.identity]);
+        }
+        syncSnapshot();
+      })
       .on(RoomEvent.ParticipantDisconnected, (p) => {
+        remoteDeafenedRef.current.delete(p.identity);
         for (const [k, entry] of audioElsRef.current.entries()) {
           if (entry.identity === p.identity) {
             entry.track.detach(entry.el);
@@ -299,6 +426,22 @@ export function DebriefPanel({
           }
         }
         syncSnapshot();
+      })
+      .on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
+        if (topic !== "debrief-state" || !participant) return;
+        try {
+          const msg = JSON.parse(new TextDecoder().decode(payload)) as {
+            type?: unknown;
+            deafened?: unknown;
+          };
+          if (msg.type === "deafen" && typeof msg.deafened === "boolean") {
+            if (msg.deafened) remoteDeafenedRef.current.add(participant.identity);
+            else remoteDeafenedRef.current.delete(participant.identity);
+            syncSnapshot();
+          }
+        } catch {
+          // ignore malformed data packets
+        }
       })
       .on(RoomEvent.TrackSubscribed, (track, _pub, participant) => {
         if (track.kind === Track.Kind.Audio) {
@@ -320,9 +463,16 @@ export function DebriefPanel({
       .on(RoomEvent.ParticipantMetadataChanged, syncSnapshot)
       .on(RoomEvent.ParticipantPermissionsChanged, (prev, participant) => {
         if (participant.isLocal) {
-          const canPub = participant.permissions?.canPublish ?? true;
-          if (!canPub) {
+          const prevCanPub = prev?.canPublish ?? true;
+          const nextCanPub = participant.permissions?.canPublish ?? true;
+          if (!nextCanPub) {
             room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+          } else if (
+            !prevCanPub &&
+            !selfMutedRef.current &&
+            !deafenedRef.current
+          ) {
+            room.localParticipant.setMicrophoneEnabled(true).catch(() => {});
           }
         }
         syncSnapshot();
@@ -397,18 +547,41 @@ export function DebriefPanel({
     };
     // Intentionally connect once per session token/url.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.url, session.token, session.hardMuted]);
+  }, [isMock, session.url, session.token, session.hardMuted]);
 
   async function toggleMic() {
-    const room = roomRef.current;
-    if (!room || hardMuted) return;
+    if (hardMuted) return;
     const nextMuted = !micMuted;
+    selfMutedRef.current = nextMuted;
+    if (isMock) {
+      setMicMuted(nextMuted);
+      const nextDeafened = deafened && !nextMuted ? false : deafened;
+      if (nextDeafened !== deafened) setDeafened(nextDeafened);
+      setParticipants((prev) =>
+        prev.map((p) =>
+          p.isLocal
+            ? { ...p, isMicMuted: nextMuted, isDeafened: nextDeafened }
+            : p,
+        ),
+      );
+      return;
+    }
+    const room = roomRef.current;
+    if (!room) return;
     try {
+      const clearingDeafen = deafened && !nextMuted;
+      if (clearingDeafen) {
+        deafenedRef.current = false;
+        setDeafened(false);
+        publishDeafenState(room, false);
+      }
       await room.localParticipant.setMicrophoneEnabled(!nextMuted);
       setMicMuted(nextMuted);
       setMicError(false);
-      if (deafened && !nextMuted) {
-        setDeafened(false);
+      if (clearingDeafen) {
+        setParticipants((prev) =>
+          prev.map((p) => (p.isLocal ? { ...p, isDeafened: false } : p)),
+        );
       }
     } catch {
       setMicError(true);
@@ -416,19 +589,46 @@ export function DebriefPanel({
   }
 
   async function toggleDeafen() {
+    const nextDeafened = !deafened;
+    if (isMock) {
+      setDeafened(nextDeafened);
+      if (nextDeafened) {
+        if (!micMuted) setMicMuted(true);
+        setParticipants((prev) =>
+          prev.map((p) =>
+            p.isLocal ? { ...p, isMicMuted: true, isDeafened: true } : p,
+          ),
+        );
+      } else {
+        const nextMicMuted = selfMutedRef.current || hardMuted;
+        setMicMuted(nextMicMuted);
+        setParticipants((prev) =>
+          prev.map((p) =>
+            p.isLocal
+              ? { ...p, isMicMuted: nextMicMuted, isDeafened: false }
+              : p,
+          ),
+        );
+      }
+      return;
+    }
     const room = roomRef.current;
     if (!room) return;
-    const nextDeafened = !deafened;
+    deafenedRef.current = nextDeafened;
+    setDeafened(nextDeafened);
+    publishDeafenState(room, nextDeafened);
+    setParticipants((prev) =>
+      prev.map((p) =>
+        p.isLocal ? { ...p, isDeafened: nextDeafened } : p,
+      ),
+    );
     if (nextDeafened) {
-      preDeafenMicRef.current = !micMuted && !hardMuted;
-      setDeafened(true);
       if (!micMuted) {
         await room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
         setMicMuted(true);
       }
     } else {
-      setDeafened(false);
-      if (preDeafenMicRef.current && !hardMuted) {
+      if (!selfMutedRef.current && !hardMuted) {
         await room.localParticipant.setMicrophoneEnabled(true).catch(() => {});
         setMicMuted(false);
       }
@@ -472,6 +672,27 @@ export function DebriefPanel({
     targetIdentity: string,
   ) {
     if (!session.isHost || busyIdentity) return;
+    if (isMock) {
+      if (action === "kick") {
+        setParticipants((prev) =>
+          prev.filter((p) => p.identity !== targetIdentity),
+        );
+      } else {
+        const nextHardMuted = action === "mute";
+        setParticipants((prev) =>
+          prev.map((p) =>
+            p.identity === targetIdentity
+              ? {
+                  ...p,
+                  hardMuted: nextHardMuted,
+                  isSpeaking: nextHardMuted ? false : p.isSpeaking,
+                }
+              : p,
+          ),
+        );
+      }
+      return;
+    }
     setBusyIdentity(targetIdentity);
     try {
       await moderateDebrief(session.code, action, targetIdentity);
@@ -489,16 +710,32 @@ export function DebriefPanel({
       saveVolumes(next);
       return next;
     });
+    if (clamped > 0 && localMuted[identity]) {
+      setLocalMuted((prev) => ({ ...prev, [identity]: false }));
+    }
+  }
+
+  function toggleLocalMute(identity: string) {
+    const nextMuted = !localMuted[identity];
+    setLocalMuted((prev) => ({ ...prev, [identity]: nextMuted }));
+    if (!nextMuted && (volumes[identity] ?? 1) === 0) {
+      setVolumes((prev) => {
+        const next = { ...prev, [identity]: 1 };
+        saveVolumes(next);
+        return next;
+      });
+    }
   }
 
   async function handleDeviceChange(
     kind: "audioinput" | "audiooutput",
     deviceId: string,
   ) {
-    const room = roomRef.current;
-    if (!room) return;
     if (kind === "audioinput") setSelectedInput(deviceId);
     else setSelectedOutput(deviceId);
+    if (isMock) return;
+    const room = roomRef.current;
+    if (!room) return;
     try {
       await room.switchActiveDevice(kind, deviceId);
     } catch {
@@ -577,6 +814,8 @@ export function DebriefPanel({
       <div className="flex-1 min-h-0 overflow-y-auto ts-thin-scrollbar p-2 flex flex-col gap-1">
         {participants.map((p) => {
           const vol = volumes[p.identity] ?? 1;
+          const isLocallyMuted = !p.isLocal && Boolean(localMuted[p.identity]);
+          const displayVol = isLocallyMuted ? 0 : vol;
           const isExpanded = expandedUser === p.identity;
           const isBusy = busyIdentity === p.identity;
           return (
@@ -585,7 +824,9 @@ export function DebriefPanel({
               className={`rounded-[8px] px-2.5 py-2 transition-colors ${
                 p.isSpeaking
                   ? "bg-[#4ade80]/10 ring-1 ring-[#4ade80]/50"
-                  : "hover:bg-[#2e3439]/50"
+                  : isExpanded
+                    ? "bg-[#2e3439]/45"
+                    : "hover:bg-[#2e3439]/50"
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
@@ -651,8 +892,8 @@ export function DebriefPanel({
                   )}
                 </button>
 
-                {/* Talking / muted status icon */}
-                <div className="flex items-center gap-1 shrink-0">
+                {/* Talking / muted / deafened status icons */}
+                <div className="flex items-center gap-0.5 shrink-0">
                   {p.hardMuted ? (
                     <span
                       title={t("debrief.panel.hardMutedBadge")}
@@ -660,7 +901,7 @@ export function DebriefPanel({
                     >
                       <MicOffIcon className="w-3.5 h-3.5" />
                     </span>
-                  ) : p.isMicMuted ? (
+                  ) : p.isMicMuted || p.isDeafened ? (
                     <span
                       title={t("debrief.panel.muted")}
                       className="w-6 h-6 rounded-[4px] text-white/40 flex items-center justify-center"
@@ -674,15 +915,59 @@ export function DebriefPanel({
                     >
                       <VolumeHighIcon className="w-3.5 h-3.5" />
                     </span>
-                  ) : (
-                    <span className="w-6 h-6 rounded-[4px] text-white/55 flex items-center justify-center">
-                      <MicOnIcon className="w-3.5 h-3.5" />
+                  ) : null}
+                  {p.isDeafened && (
+                    <span
+                      title={t("debrief.panel.deafened")}
+                      className="w-6 h-6 rounded-[4px] text-white/40 flex items-center justify-center"
+                    >
+                      <HeadphonesOffIcon className="w-3.5 h-3.5" />
                     </span>
                   )}
+                  {isLocallyMuted && (
+                    <span
+                      title={t("debrief.panel.localMutedBadge")}
+                      className="w-6 h-6 rounded-[4px] bg-[#f26f63]/15 text-[#f26f63] flex items-center justify-center"
+                    >
+                      <VolumeOffIcon className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                </div>
+              </div>
 
-                  {/* Admin controls (mute/unmute + kick) for remote participants */}
-                  {session.isHost && !p.isLocal && (
-                    <>
+              {/* Expanded participant card: local volume slider + moderation/mute actions */}
+              {!p.isLocal && isExpanded && (
+                <div className="mt-2 pt-2 border-t border-[#2e3439]/70 flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-white/50 shrink-0">
+                      {t("debrief.panel.volume")}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={Math.round(displayVol * 100)}
+                      onChange={(e) =>
+                        handleVolumeChange(
+                          p.identity,
+                          Number(e.target.value) / 100,
+                        )
+                      }
+                      style={sliderProgressStyle(
+                        Math.round(displayVol * 100),
+                        0,
+                        100,
+                      )}
+                      className="ts-slider flex-1 min-w-0"
+                    />
+                    <span className="text-[11px] font-mono text-white/60 w-8 text-right shrink-0">
+                      {Math.round(displayVol * 100)}%
+                    </span>
+                  </div>
+
+                  {session.isHost ? (
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         disabled={isBusy}
@@ -697,52 +982,53 @@ export function DebriefPanel({
                             ? t("debrief.panel.unmuteUser")
                             : t("debrief.panel.muteUser")
                         }
-                        className={`w-6 h-6 rounded-[4px] flex items-center justify-center transition-colors disabled:opacity-40 ${
+                        className={`flex-1 h-[28px] rounded-[6px] flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors disabled:opacity-40 ${
                           p.hardMuted
                             ? "bg-[#f26f63]/20 text-[#f26f63] hover:bg-[#f26f63]/30"
-                            : "bg-[#2e3439] text-white/70 hover:text-white hover:bg-[#3a4249]"
+                            : "bg-[#2e3439] text-white/85 hover:bg-[#3a4249] hover:text-white"
                         }`}
                       >
-                        <BanMicIcon className="w-3.5 h-3.5" />
+                        <BanMicIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="leading-none translate-y-[1px]">
+                          {p.hardMuted
+                            ? t("debrief.panel.unmute")
+                            : t("debrief.panel.mute")}
+                        </span>
                       </button>
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleModerate("kick", p.identity)}
                         title={t("debrief.panel.kickUser")}
-                        className="w-6 h-6 rounded-[4px] bg-[#2e3439] text-white/60 hover:text-[#f26f63] hover:bg-[#f26f63]/15 flex items-center justify-center transition-colors disabled:opacity-40"
+                        className="flex-1 h-[28px] rounded-[6px] bg-[#f26f63]/15 text-[#f26f63] hover:bg-[#f26f63]/25 flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors disabled:opacity-40"
                       >
-                        <KickIcon className="w-3.5 h-3.5" />
+                        <KickIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="leading-none translate-y-[1px]">{t("debrief.panel.kickShort")}</span>
                       </button>
-                    </>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => toggleLocalMute(p.identity)}
+                      title={
+                        isLocallyMuted
+                          ? t("debrief.panel.localUnmuteUser")
+                          : t("debrief.panel.localMuteUser")
+                      }
+                      className={`w-full h-[28px] rounded-[6px] flex items-center justify-center gap-1.5 text-[11px] font-medium transition-colors ${
+                        isLocallyMuted
+                          ? "bg-[#f26f63]/20 text-[#f26f63] hover:bg-[#f26f63]/30"
+                          : "bg-[#2e3439] text-white/85 hover:bg-[#3a4249] hover:text-white"
+                      }`}
+                    >
+                      <BanMicIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="leading-none translate-y-[1px]">
+                        {isLocallyMuted
+                          ? t("debrief.panel.unmute")
+                          : t("debrief.panel.mute")}
+                      </span>
+                    </button>
                   )}
-                </div>
-              </div>
-
-              {/* Per-user local volume slider */}
-              {!p.isLocal && isExpanded && (
-                <div className="mt-2 pt-2 border-t border-[#2e3439]/70 flex items-center gap-2">
-                  <span className="text-[11px] text-white/50 shrink-0">
-                    {t("debrief.panel.volume")}
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={Math.round(vol * 100)}
-                    onChange={(e) =>
-                      handleVolumeChange(
-                        p.identity,
-                        Number(e.target.value) / 100,
-                      )
-                    }
-                    style={sliderProgressStyle(Math.round(vol * 100), 0, 100)}
-                    className="ts-slider flex-1 min-w-0"
-                  />
-                  <span className="text-[11px] font-mono text-white/60 w-8 text-right shrink-0">
-                    {Math.round(vol * 100)}%
-                  </span>
                 </div>
               )}
             </div>
@@ -815,11 +1101,11 @@ export function DebriefPanel({
             }`}
           >
             {micMuted ? (
-              <MicOffIcon className="w-4 h-4" />
+              <MicOffIcon className="w-4 h-4 shrink-0" />
             ) : (
-              <MicOnIcon className="w-4 h-4" />
+              <MicOnIcon className="w-4 h-4 shrink-0" />
             )}
-            <span>
+            <span className="leading-none translate-y-[1px]">
               {micMuted ? t("debrief.panel.unmute") : t("debrief.panel.mute")}
             </span>
           </button>
@@ -838,7 +1124,11 @@ export function DebriefPanel({
                 : "bg-[#2e3439] text-white/80 hover:bg-[#3a4249] hover:text-white"
             }`}
           >
-            <HeadphonesIcon className="w-4 h-4" />
+            {deafened ? (
+              <HeadphonesOffIcon className="w-4 h-4" />
+            ) : (
+              <HeadphonesIcon className="w-4 h-4" />
+            )}
           </button>
 
           <button
@@ -937,6 +1227,16 @@ function VolumeHighIcon({ className }: { className?: string }) {
   );
 }
 
+function VolumeOffIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      <path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" />
+      <line x1="22" x2="16" y1="9" y2="15" />
+      <line x1="16" x2="22" y1="9" y2="15" />
+    </svg>
+  );
+}
+
 function BanMicIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden>
@@ -956,10 +1256,20 @@ function KickIcon({ className }: { className?: string }) {
 
 function HeadphonesIcon({ className }: { className?: string }) {
   return (
-    <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden>
-      <path d="M2.5 9V8a5.5 5.5 0 0 1 11 0v1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      <rect x="2" y="8.5" width="2.6" height="4.5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
-      <rect x="11.4" y="8.5" width="2.6" height="4.5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />
+    </svg>
+  );
+}
+
+function HeadphonesOffIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+      <path d="M21 14h-1.343" />
+      <path d="M9.128 3.47A9 9 0 0 1 21 12v3.343" />
+      <path d="m2 2 20 20" />
+      <path d="M20.414 20.414A2 2 0 0 1 19 21h-1a2 2 0 0 1-2-2v-3" />
+      <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 1.048-4.132" />
     </svg>
   );
 }

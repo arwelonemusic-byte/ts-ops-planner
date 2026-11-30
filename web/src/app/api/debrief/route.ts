@@ -5,13 +5,15 @@ import {
   createDebriefToken,
   getPublicLiveKitUrl,
   getRoomService,
+  isDevMockDebrief,
   isLiveKitConfigured,
   roomNameForCode,
   type DebriefRoomMeta,
 } from "@/lib/livekitServer";
 
 export async function POST() {
-  if (!isLiveKitConfigured()) {
+  const devMock = isDevMockDebrief();
+  if (!isLiveKitConfigured() && !devMock) {
     return NextResponse.json(
       { error: "not_configured" },
       { status: 503 },
@@ -23,6 +25,21 @@ export async function POST() {
     return NextResponse.json(
       { error: "forbidden" },
       { status: 403 },
+    );
+  }
+
+  if (devMock) {
+    return NextResponse.json(
+      {
+        code: "DEV123",
+        url: "mock://local",
+        token: "mock",
+        identity: `discord:${viewer.discordId}`,
+        isHost: true,
+        hardMuted: false,
+        mock: true,
+      },
+      { headers: { "Cache-Control": "no-store" } },
     );
   }
 

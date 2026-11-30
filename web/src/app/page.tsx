@@ -1851,11 +1851,23 @@ export default function Page() {
       setDebriefViewer(res.viewer);
     });
     if (typeof window !== "undefined") {
-      const code = new URLSearchParams(window.location.search)
+      const searchParams = new URLSearchParams(window.location.search);
+      const code = searchParams
         .get("debrief")
         ?.trim()
         .toUpperCase();
-      if (code && /^[A-Z0-9]{4,12}$/.test(code)) {
+      if (process.env.NODE_ENV !== "production" && code === "MOCK") {
+        const isGuestMock = searchParams.get("role") === "guest";
+        setDebriefSession({
+          code: "MOCK",
+          url: "mock://local",
+          token: "mock",
+          identity: isGuestMock ? "guest:dev-mock" : "discord:dev-admin",
+          isHost: !isGuestMock,
+          hardMuted: false,
+          mock: true,
+        });
+      } else if (code && /^[A-Z0-9]{4,12}$/.test(code)) {
         setDebriefJoinCode(code);
       }
     }

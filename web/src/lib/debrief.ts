@@ -24,6 +24,7 @@ export interface DebriefSession {
   identity: string;
   isHost: boolean;
   hardMuted: boolean;
+  mock?: boolean;
 }
 
 export async function fetchDebriefMe(): Promise<DebriefMeResponse> {
