@@ -3538,17 +3538,40 @@ export default function Page() {
           </div>
         </div>
 
-        {/* Settings panel — desktop sidebar only. Mobile renders the same
-            panel body inside a bottom sheet below. */}
-        {mode === "plan" && markerLinePanelBody && (
-          <div className="hidden md:flex pointer-events-auto bg-[#202427] rounded-[12px] p-5 flex-col gap-4 shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] min-h-0 overflow-y-auto">
-            {markerLinePanelBody}
-          </div>
-        )}
-
-        {mode === "plan" && rulerPanelBody && (
-          <div className="hidden md:flex pointer-events-auto bg-[#202427] rounded-[12px] p-5 flex-col gap-4 shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] shrink-0">
-            {rulerPanelBody}
+        {/* Sync status / host toggle — sits right above whichever control panel
+            is active on desktop. */}
+        {debriefSession?.isHost && (
+          <div
+            className={`hidden md:flex pointer-events-auto bg-[#202427] border rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] items-center justify-between gap-3 shrink-0 transition-colors ${
+              debriefSyncEnabled ? "border-[#f4db50]/40" : "border-[#2e3439]"
+            }`}
+          >
+            <div className="min-w-0 flex-1 flex items-start gap-2.5">
+              <span
+                className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
+                  debriefSyncEnabled ? "bg-[#f4db50] animate-pulse" : "bg-white/25"
+                }`}
+              />
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`text-[13px] leading-[18px] font-medium ${
+                    debriefSyncEnabled ? "text-[#f4db50]" : "text-white"
+                  }`}
+                >
+                  {t("debrief.sync.toggle")}
+                </div>
+                {debriefSyncEnabled && (
+                  <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
+                    {t("debrief.sync.ctrlHint")}
+                  </div>
+                )}
+              </div>
+            </div>
+            <Toggle
+              checked={debriefSyncEnabled}
+              onChange={handleToggleDebriefSync}
+              ariaLabel={t("debrief.sync.toggle")}
+            />
           </div>
         )}
 
@@ -3565,6 +3588,20 @@ export default function Page() {
                 {t("debrief.sync.bannerBody")}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Settings panel — desktop sidebar only. Mobile renders the same
+            panel body inside a bottom sheet below. */}
+        {mode === "plan" && markerLinePanelBody && (
+          <div className="hidden md:flex pointer-events-auto bg-[#202427] rounded-[12px] p-5 flex-col gap-4 shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] min-h-0 overflow-y-auto">
+            {markerLinePanelBody}
+          </div>
+        )}
+
+        {mode === "plan" && rulerPanelBody && (
+          <div className="hidden md:flex pointer-events-auto bg-[#202427] rounded-[12px] p-5 flex-col gap-4 shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] shrink-0">
+            {rulerPanelBody}
           </div>
         )}
 
@@ -3699,6 +3736,33 @@ export default function Page() {
               willChange: "transform",
             }}
           >
+            {debriefSession?.isHost && (
+              <div
+                className={`rounded-[8px] bg-[#14181a] border px-3 py-2 flex items-center justify-between gap-2 ${
+                  debriefSyncEnabled ? "border-[#f4db50]/40" : "border-[#2e3439]"
+                }`}
+              >
+                <div className="min-w-0 flex-1 flex items-center gap-2">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      debriefSyncEnabled ? "bg-[#f4db50] animate-pulse" : "bg-white/25"
+                    }`}
+                  />
+                  <span
+                    className={`text-[12px] font-medium truncate ${
+                      debriefSyncEnabled ? "text-[#f4db50]" : "text-white"
+                    }`}
+                  >
+                    {t("debrief.sync.toggle")}
+                  </span>
+                </div>
+                <Toggle
+                  checked={debriefSyncEnabled}
+                  onChange={handleToggleDebriefSync}
+                  ariaLabel={t("debrief.sync.toggle")}
+                />
+              </div>
+            )}
             {isSyncedFollower && (
               <div className="rounded-[8px] bg-[#14181a] border border-[#f4db50]/40 px-3 py-2 flex items-start gap-2">
                 <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1 shrink-0" />
@@ -3772,8 +3836,6 @@ export default function Page() {
           session={debriefSession}
           onCopyLink={() => copyDebriefLink(debriefSession.code)}
           onLeave={handleDebriefLeave}
-          syncEnabled={debriefSyncEnabled}
-          onToggleSync={handleToggleDebriefSync}
           onSyncSenderReady={(sender) => {
             syncSenderRef.current = sender;
             if (sender && debriefSession.isHost && debriefSyncEnabled) {

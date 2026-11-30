@@ -225,8 +225,6 @@ export function DebriefPanel({
   session,
   onCopyLink,
   onLeave,
-  syncEnabled = false,
-  onToggleSync,
   onSyncSenderReady,
   onReceiveSyncPacket,
   onHostPresenceChange,
@@ -234,8 +232,6 @@ export function DebriefPanel({
   session: DebriefSession;
   onCopyLink: () => void;
   onLeave: (reasonMessage?: string) => void;
-  syncEnabled?: boolean;
-  onToggleSync?: (enabled: boolean) => void;
   onSyncSenderReady?: (sender: DebriefSyncSender | null) => void;
   onReceiveSyncPacket?: (
     packet: DebriefSyncPacket,
@@ -975,37 +971,6 @@ export function DebriefPanel({
           </button>
         </div>
       </div>
-
-      {/* Sync control (host) / status strip (synced follower) */}
-      {session.isHost ? (
-        <div className="px-4 py-2.5 border-b border-[#2e3439] bg-[#14181a]/50 flex flex-col gap-1 shrink-0">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium text-white">
-              {t("debrief.sync.toggle")}
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={syncEnabled}
-              onClick={() => onToggleSync?.(!syncEnabled)}
-              className={`relative w-9 h-5 rounded-full transition-colors ${
-                syncEnabled ? "bg-[#f4db50]" : "bg-[#2e3439]"
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#14181a] transition-transform ${
-                  syncEnabled ? "translate-x-4" : "translate-x-0"
-                }`}
-              />
-            </button>
-          </div>
-          {syncEnabled && (
-            <div className="text-[11px] leading-[14px] text-white/45">
-              {t("debrief.sync.ctrlHint")}
-            </div>
-          )}
-        </div>
-      ) : null}
 
       {/* Audio playback / mic warnings */}
       {!canPlaybackAudio && (
