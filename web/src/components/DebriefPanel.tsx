@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type FormEvent,
+  type ReactNode,
 } from "react";
 import {
   ConnectionState,
@@ -38,10 +40,36 @@ import {
 } from "@/lib/planRoom";
 
 const VOL_STORAGE_KEY = "ts-ops-planner-debrief-vol-v1";
+const PTT_STORAGE_PREFIX = "ts-ops-planner-debrief-ptt-v1:";
+const DEFAULT_PTT_KEY = "KeyV";
+const PTT_RELEASE_TAIL_MS = 200;
+const CHAT_TOPIC = "debrief-chat";
+const CHAT_HISTORY_LIMIT = 50;
+const CHAT_MAX_LEN = 500;
 const LOCAL_VAD_INTERVAL_MS = 40;
 const LOCAL_VAD_START_RMS = 0.015;
 const LOCAL_VAD_STOP_RMS = 0.008;
 const LOCAL_VAD_HOLD_MS = 250;
+
+interface PttSettings {
+  enabled: boolean;
+  keyCode: string;
+  warningSeen: boolean;
+}
+
+interface ChatMessage {
+  id: string;
+  senderIdentity: string;
+  senderName: string;
+  senderIsHost: boolean;
+  text: string;
+  sentAt: number;
+}
+
+type ChatWirePacket =
+  | { type: "chat-msg"; msg: ChatMessage }
+  | { type: "chat-history-req" }
+  | { type: "chat-history"; messages: ChatMessage[] };
 
 interface ParsedMeta {
   role: "host" | "guest";
@@ -164,7 +192,188 @@ function supportsSinkId(): boolean {
   return "setSinkId" in HTMLMediaElement.prototype;
 }
 
-function buildMockParticipants(session: DebriefSession): ParticipantView[] {
+function pttStorageKey(identity: string): string {
+  return `${PTT_STORAGE_PREFIX}${identity.startsWith("discord:") ? identity : "guest"}`;
+}
+
+function loadPttSettings(identity: string): PttSettings {
+  const fallback: PttSettings = {
+    enabled: false,
+    keyCode: DEFAULT_PTT_KEY,
+    warningSeen: false,
+  };
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(pttStorageKey(identity));
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PttSettings>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      keyCode:
+        typeof parsed.keyCode === "string" && parsed.keyCode.length > 0
+          ? parsed.keyCode
+          : DEFAULT_PTT_KEY,
+      warningSeen: Boolean(parsed.warningSeen),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function savePttSettings(identity: string, settings: PttSettings) {
+  try {
+    localStorage.setItem(pttStorageKey(identity), JSON.stringify(settings));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function formatKeyCode(code: string): string {
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (code.startsWith("Numpad") && code.length > 6) return `Num ${code.slice(6)}`;
+  switch (code) {
+    case "Space":
+      return "Space";
+    case "CapsLock":
+      return "Caps Lock";
+    case "Backquote":
+      return "~";
+    case "ControlLeft":
+      return "L-Ctrl";
+    case "ControlRight":
+      return "R-Ctrl";
+    case "AltLeft":
+      return "L-Alt";
+    case "AltRight":
+      return "R-Alt";
+    case "ShiftLeft":
+      return "L-Shift";
+    case "ShiftRight":
+      return "R-Shift";
+    case "Tab":
+      return "Tab";
+    default:
+      return code;
+  }
+}
+
+function isNonTypingKeyCode(code: string): boolean {
+  return (
+    code === "CapsLock" ||
+    code === "AltLeft" ||
+    code === "AltRight" ||
+    code === "ControlLeft" ||
+    code === "ControlRight" ||
+    code === "ShiftLeft" ||
+    code === "ShiftRight" ||
+    /^F([1-9]|1[0-2])$/.test(code)
+  );
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    el.isContentEditable
+  );
+}
+
+function sanitizeChatMessage(
+  raw: unknown,
+  overrideSender?: { identity: string; name: string; isHost: boolean },
+): ChatMessage | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<ChatMessage>;
+  if (typeof r.id !== "string" || !r.id || r.id.length > 128) return null;
+  if (typeof r.text !== "string") return null;
+  const text = r.text.trim().slice(0, CHAT_MAX_LEN);
+  if (!text) return null;
+  const senderIdentity = overrideSender
+    ? overrideSender.identity
+    : typeof r.senderIdentity === "string" && r.senderIdentity
+      ? r.senderIdentity
+      : "";
+  const senderName = overrideSender
+    ? overrideSender.name
+    : typeof r.senderName === "string" && r.senderName
+      ? r.senderName
+      : senderIdentity;
+  if (!senderIdentity) return null;
+  const senderIsHost = overrideSender
+    ? overrideSender.isHost
+    : Boolean(r.senderIsHost);
+  const sentAt =
+    typeof r.sentAt === "number" && Number.isFinite(r.sentAt) && r.sentAt > 0
+      ? r.sentAt
+      : Date.now();
+  return {
+    id: r.id,
+    senderIdentity,
+    senderName,
+    senderIsHost,
+    text,
+    sentAt,
+  };
+}
+
+function mergeChatMessages(
+  prev: ChatMessage[],
+  incoming: ChatMessage[],
+): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  for (const m of prev) byId.set(m.id, m);
+  for (const m of incoming) {
+    if (!byId.has(m.id)) byId.set(m.id, m);
+  }
+  const merged = Array.from(byId.values());
+  merged.sort((a, b) => a.sentAt - b.sentAt);
+  if (merged.length > CHAT_HISTORY_LIMIT) {
+    return merged.slice(merged.length - CHAT_HISTORY_LIMIT);
+  }
+  return merged;
+}
+
+function formatChatTime(ts: number): string {
+  const d = new Date(ts);
+  const hh = d.getHours().toString().padStart(2, "0");
+  const mm = d.getMinutes().toString().padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function renderChatText(text: string): ReactNode {
+  const parts = text.split(/(https?:\/\/[^\s<>]+)/g);
+  return parts.map((part, idx) => {
+    if (/^https?:\/\//.test(part)) {
+      const m = part.match(/^(.*?)([.,!?;:)]+)$/);
+      const href = m ? m[1] : part;
+      const trail = m ? m[2] : "";
+      return (
+        <span key={idx}>
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[#f4db50] underline underline-offset-2 hover:text-[#f9e278] break-all"
+          >
+            {href}
+          </a>
+          {trail}
+        </span>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function buildMockParticipants(
+  session: DebriefSession,
+  initialMicMuted: boolean,
+): ParticipantView[] {
   return [
     {
       identity: session.identity,
@@ -173,7 +382,7 @@ function buildMockParticipants(session: DebriefSession): ParticipantView[] {
       isHost: session.isHost,
       avatarUrl: null,
       isSpeaking: false,
-      isMicMuted: session.hardMuted,
+      isMicMuted: initialMicMuted,
       hardMuted: session.hardMuted,
       isDeafened: false,
     },
@@ -286,10 +495,16 @@ export function DebriefPanel({
   const audioElsRef = useRef<
     Map<string, { identity: string; track: RemoteAudioTrack; el: HTMLAudioElement }>
   >(new Map());
+  const [pttSettings, setPttSettings] = useState<PttSettings>(() =>
+    loadPttSettings(session.identity),
+  );
   const intentionalLeaveRef = useRef(false);
-  const selfMutedRef = useRef(false);
+  const selfMutedRef = useRef(pttSettings.enabled);
   const remoteDeafenedRef = useRef<Set<string>>(new Set());
   const syncLocalVadRef = useRef<(() => void) | null>(null);
+  const chatPublishRef = useRef<
+    ((pkt: ChatWirePacket, destinationIdentities?: string[]) => void) | null
+  >(null);
   const onLeaveRef = useRef(onLeave);
   const onSyncSenderReadyRef = useRef(onSyncSenderReady);
   const onReceiveSyncPacketRef = useRef(onReceiveSyncPacket);
@@ -324,14 +539,25 @@ export function DebriefPanel({
     isMock ? ConnectionState.Connected : ConnectionState.Connecting,
   );
   const [participants, setParticipants] = useState<ParticipantView[]>(() =>
-    isMock ? buildMockParticipants(session) : [],
+    isMock
+      ? buildMockParticipants(session, session.hardMuted || pttSettings.enabled)
+      : [],
   );
   const [canPlaybackAudio, setCanPlaybackAudio] = useState(true);
-  const [micMuted, setMicMuted] = useState(session.hardMuted);
+  const [micMuted, setMicMuted] = useState(
+    session.hardMuted || pttSettings.enabled,
+  );
   const [hardMuted, setHardMuted] = useState(session.hardMuted);
   const [deafened, setDeafened] = useState(false);
   const [micError, setMicError] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [activeTab, setActiveTab] = useState<"voice" | "chat">("voice");
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [chatDraft, setChatDraft] = useState("");
+  const [pttWarningPending, setPttWarningPending] = useState(false);
+  const [capturingPttKey, setCapturingPttKey] = useState(false);
+  const [pttActive, setPttActive] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [expandedUser, setExpandedUser] = useState<string | null>(null);
@@ -352,21 +578,74 @@ export function DebriefPanel({
   const sinkSupported = useMemo(() => supportsSinkId(), []);
 
   const deafenedRef = useRef(deafened);
-  useEffect(() => {
-    deafenedRef.current = deafened;
-  }, [deafened]);
+  deafenedRef.current = deafened;
+  const hardMutedRef = useRef(hardMuted);
+  hardMutedRef.current = hardMuted;
+  const pttSettingsRef = useRef(pttSettings);
+  pttSettingsRef.current = pttSettings;
+  const pttActiveRef = useRef(pttActive);
+  pttActiveRef.current = pttActive;
+  const pttReleaseTimerRef = useRef<number | null>(null);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const chatMessagesRef = useRef(chatMessages);
+  chatMessagesRef.current = chatMessages;
+  const chatListRef = useRef<HTMLDivElement>(null);
+  const chatNearBottomRef = useRef(true);
   const volumesRef = useRef(volumes);
-  useEffect(() => {
-    volumesRef.current = volumes;
-  }, [volumes]);
+  volumesRef.current = volumes;
   const localMutedRef = useRef(localMuted);
-  useEffect(() => {
-    localMutedRef.current = localMuted;
-  }, [localMuted]);
+  localMutedRef.current = localMuted;
   const selectedOutputRef = useRef(selectedOutput);
+  selectedOutputRef.current = selectedOutput;
+
   useEffect(() => {
-    selectedOutputRef.current = selectedOutput;
-  }, [selectedOutput]);
+    if (activeTab === "chat") {
+      setUnreadChat(0);
+      chatNearBottomRef.current = true;
+      requestAnimationFrame(() => {
+        const el = chatListRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== "chat" || chatMessages.length === 0) return;
+    const latest = chatMessages[chatMessages.length - 1];
+    if (
+      chatNearBottomRef.current ||
+      latest?.senderIdentity === session.identity
+    ) {
+      requestAnimationFrame(() => {
+        const el = chatListRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    }
+  }, [activeTab, chatMessages, session.identity]);
+
+  const acceptIncomingChatMessage = useCallback((msg: ChatMessage) => {
+    if (chatMessagesRef.current.some((m) => m.id === msg.id)) return;
+    const next = mergeChatMessages(chatMessagesRef.current, [msg]);
+    chatMessagesRef.current = next;
+    setChatMessages(next);
+    if (activeTabRef.current !== "chat") {
+      setUnreadChat((n) => n + 1);
+    }
+  }, []);
+
+  const acceptIncomingChatHistory = useCallback((rawList: unknown) => {
+    if (!Array.isArray(rawList)) return;
+    const valid: ChatMessage[] = [];
+    for (const item of rawList) {
+      const m = sanitizeChatMessage(item);
+      if (m) valid.push(m);
+    }
+    if (valid.length === 0) return;
+    const next = mergeChatMessages(chatMessagesRef.current, valid);
+    chatMessagesRef.current = next;
+    setChatMessages(next);
+  }, []);
 
   const refreshDevices = useCallback(async () => {
     if (isMock) return;
@@ -429,6 +708,11 @@ export function DebriefPanel({
           }
         | {
             tabId: string;
+            kind: "chat";
+            packet: ChatWirePacket;
+          }
+        | {
+            tabId: string;
             kind: "hello" | "hello-ack" | "bye";
             senderIdentity: string;
             isHost: boolean;
@@ -448,6 +732,13 @@ export function DebriefPanel({
       const planSender: PlanSyncSender = {
         sendPacket: (packet) => postPlanSync(packet),
         requestSync: () => postPlanSync({ type: "plan-request" }),
+      };
+      chatPublishRef.current = (packet) => {
+        channel.postMessage({
+          tabId,
+          kind: "chat",
+          packet,
+        } satisfies MockPlanWireMsg);
       };
 
       channel.onmessage = (ev: MessageEvent<MockPlanWireMsg>) => {
@@ -475,6 +766,22 @@ export function DebriefPanel({
           onRemoteParticipantLeftRef.current?.(msg.senderIdentity);
           return;
         }
+        if (msg.kind === "chat" && msg.packet) {
+          if (msg.packet.type === "chat-msg") {
+            const parsed = sanitizeChatMessage(msg.packet.msg);
+            if (parsed) acceptIncomingChatMessage(parsed);
+          } else if (msg.packet.type === "chat-history-req") {
+            if (session.isHost && chatMessagesRef.current.length > 0) {
+              chatPublishRef.current?.({
+                type: "chat-history",
+                messages: chatMessagesRef.current.slice(-CHAT_HISTORY_LIMIT),
+              });
+            }
+          } else if (msg.packet.type === "chat-history") {
+            acceptIncomingChatHistory(msg.packet.messages);
+          }
+          return;
+        }
         if (msg.kind === "plan-sync" && msg.packet) {
           onReceivePlanPacketRef.current?.(
             msg.packet,
@@ -493,6 +800,7 @@ export function DebriefPanel({
         isHost: session.isHost,
       } satisfies MockPlanWireMsg);
       planSender.requestSync();
+      chatPublishRef.current({ type: "chat-history-req" });
 
       const onBeforeUnload = () => {
         channel.postMessage({
@@ -507,6 +815,7 @@ export function DebriefPanel({
       return () => {
         window.removeEventListener("beforeunload", onBeforeUnload);
         onBeforeUnload();
+        chatPublishRef.current = null;
         onPlanSenderReadyRef.current?.(null);
         channel.close();
       };
@@ -520,6 +829,11 @@ export function DebriefPanel({
           senderIdentity: string;
           senderName: string;
           isHost: boolean;
+        }
+      | {
+          tabId: string;
+          kind: "chat";
+          packet: ChatWirePacket;
         }
       | {
           tabId: string;
@@ -546,6 +860,13 @@ export function DebriefPanel({
       sendPointer: (pointer) => postSync({ type: "sync-pointer", pointer }),
       requestSync: () => postSync({ type: "sync-request" }),
     };
+    chatPublishRef.current = (packet) => {
+      channel.postMessage({
+        tabId,
+        kind: "chat",
+        packet,
+      } satisfies MockWireMsg);
+    };
 
     channel.onmessage = (ev: MessageEvent<MockWireMsg>) => {
       const msg = ev.data;
@@ -556,6 +877,22 @@ export function DebriefPanel({
             ? new Set([msg.senderIdentity || "discord:dev-admin"])
             : new Set(),
         );
+        return;
+      }
+      if (msg.kind === "chat" && msg.packet) {
+        if (msg.packet.type === "chat-msg") {
+          const parsed = sanitizeChatMessage(msg.packet.msg);
+          if (parsed) acceptIncomingChatMessage(parsed);
+        } else if (msg.packet.type === "chat-history-req") {
+          if (session.isHost && chatMessagesRef.current.length > 0) {
+            chatPublishRef.current?.({
+              type: "chat-history",
+              messages: chatMessagesRef.current.slice(-CHAT_HISTORY_LIMIT),
+            });
+          }
+        } else if (msg.packet.type === "chat-history") {
+          acceptIncomingChatHistory(msg.packet.messages);
+        }
         return;
       }
       if (msg.kind === "sync" && msg.packet && typeof msg.packet.type === "string") {
@@ -588,6 +925,7 @@ export function DebriefPanel({
       } satisfies MockWireMsg);
     }
     sender.requestSync();
+    chatPublishRef.current({ type: "chat-history-req" });
 
     const onBeforeUnload = () => {
       if (session.isHost) {
@@ -611,10 +949,20 @@ export function DebriefPanel({
           present: false,
         } satisfies MockWireMsg);
       }
+      chatPublishRef.current = null;
       onSyncSenderReadyRef.current?.(null);
       channel.close();
     };
-  }, [isMock, isPlanRoom, session.code, session.identity, session.isHost, session.isCreator]);
+  }, [
+    isMock,
+    isPlanRoom,
+    session.code,
+    session.identity,
+    session.isHost,
+    session.isCreator,
+    acceptIncomingChatMessage,
+    acceptIncomingChatHistory,
+  ]);
 
   useEffect(() => {
     if (isMock) return;
@@ -672,7 +1020,6 @@ export function DebriefPanel({
       ];
       list.sort((a, b) => {
         if (a.isHost !== b.isHost) return a.isHost ? -1 : 1;
-        if (a.isSpeaking !== b.isSpeaking) return a.isSpeaking ? -1 : 1;
         return a.name.localeCompare(b.name);
       });
       setParticipants(list);
@@ -988,6 +1335,50 @@ export function DebriefPanel({
           }
           return;
         }
+        if (topic === CHAT_TOPIC && participant) {
+          try {
+            const packet = JSON.parse(
+              new TextDecoder().decode(payload),
+            ) as ChatWirePacket;
+            if (!packet || typeof packet.type !== "string") return;
+            if (packet.type === "chat-msg") {
+              const parsed = sanitizeChatMessage(packet.msg, {
+                identity: participant.identity,
+                name: participant.name || participant.identity,
+                isHost: parseMeta(participant.metadata).role === "host",
+              });
+              if (parsed) acceptIncomingChatMessage(parsed);
+            } else if (packet.type === "chat-history-req") {
+              if (chatMessagesRef.current.length === 0) return;
+              const candidates: Participant[] = [
+                room.localParticipant,
+                ...Array.from(room.remoteParticipants.values()),
+              ].filter((p) => p.identity !== participant.identity);
+              candidates.sort((a, b) => {
+                const aHost = parseMeta(a.metadata).role === "host";
+                const bHost = parseMeta(b.metadata).role === "host";
+                if (aHost !== bHost) return aHost ? -1 : 1;
+                return a.identity.localeCompare(b.identity);
+              });
+              if (candidates[0]?.identity === room.localParticipant.identity) {
+                chatPublishRef.current?.(
+                  {
+                    type: "chat-history",
+                    messages: chatMessagesRef.current.slice(
+                      -CHAT_HISTORY_LIMIT,
+                    ),
+                  },
+                  [participant.identity],
+                );
+              }
+            } else if (packet.type === "chat-history") {
+              acceptIncomingChatHistory(packet.messages);
+            }
+          } catch {
+            // ignore malformed chat packets
+          }
+          return;
+        }
         if (topic === "debrief-sync" && participant && !isPlanRoom) {
           try {
             const packet = JSON.parse(
@@ -1046,7 +1437,8 @@ export function DebriefPanel({
           } else if (
             !prevCanPub &&
             !selfMutedRef.current &&
-            !deafenedRef.current
+            !deafenedRef.current &&
+            !pttSettingsRef.current.enabled
           ) {
             room.localParticipant.setMicrophoneEnabled(true).catch(() => {});
           }
@@ -1133,6 +1525,18 @@ export function DebriefPanel({
           sender.requestSync();
         }
 
+        const chatEncoder = new TextEncoder();
+        chatPublishRef.current = (packet, destinationIdentities) => {
+          room.localParticipant
+            .publishData(chatEncoder.encode(JSON.stringify(packet)), {
+              reliable: true,
+              topic: CHAT_TOPIC,
+              ...(destinationIdentities ? { destinationIdentities } : {}),
+            })
+            .catch(() => {});
+        };
+        chatPublishRef.current({ type: "chat-history-req" });
+
         await room.startAudio().catch(() => {});
         if (!cancelled) {
           setCanPlaybackAudio(room.canPlaybackAudio);
@@ -1153,6 +1557,13 @@ export function DebriefPanel({
         if (localCanPublish) {
           try {
             await room.localParticipant.setMicrophoneEnabled(true);
+            if (
+              !cancelled &&
+              pttSettingsRef.current.enabled &&
+              !pttActiveRef.current
+            ) {
+              await room.localParticipant.setMicrophoneEnabled(false);
+            }
             if (!cancelled) setMicError(false);
           } catch {
             if (!cancelled) setMicError(true);
@@ -1173,6 +1584,7 @@ export function DebriefPanel({
       cancelled = true;
       clearGuestTimer();
       planAssembler.clear();
+      chatPublishRef.current = null;
       syncLocalVadRef.current = null;
       teardownLocalVad(false);
       onSyncSenderReadyRef.current?.(null);
@@ -1190,8 +1602,231 @@ export function DebriefPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isMock, session.url, session.token, session.hardMuted]);
 
+  const startPtt = useCallback(() => {
+    if (
+      !pttSettingsRef.current.enabled ||
+      hardMutedRef.current ||
+      deafenedRef.current
+    ) {
+      return;
+    }
+    if (pttReleaseTimerRef.current !== null) {
+      window.clearTimeout(pttReleaseTimerRef.current);
+      pttReleaseTimerRef.current = null;
+    }
+    if (pttActiveRef.current) return;
+    pttActiveRef.current = true;
+    setPttActive(true);
+    selfMutedRef.current = false;
+    if (isMock) {
+      setMicMuted(false);
+      setParticipants((prev) =>
+        prev.map((p) =>
+          p.isLocal ? { ...p, isMicMuted: false, isSpeaking: true } : p,
+        ),
+      );
+      return;
+    }
+    const room = roomRef.current;
+    if (!room) return;
+    room.localParticipant
+      .setMicrophoneEnabled(true)
+      .then(() => {
+        setMicMuted(false);
+        setMicError(false);
+        syncLocalVadRef.current?.();
+      })
+      .catch(() => {
+        setMicError(true);
+      });
+  }, [isMock]);
+
+  const stopPttImmediate = useCallback(() => {
+    if (pttReleaseTimerRef.current !== null) {
+      window.clearTimeout(pttReleaseTimerRef.current);
+      pttReleaseTimerRef.current = null;
+    }
+    pttActiveRef.current = false;
+    setPttActive(false);
+    selfMutedRef.current = true;
+    if (isMock) {
+      setMicMuted(true);
+      setParticipants((prev) =>
+        prev.map((p) =>
+          p.isLocal ? { ...p, isMicMuted: true, isSpeaking: false } : p,
+        ),
+      );
+      return;
+    }
+    const room = roomRef.current;
+    if (room) {
+      room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
+    }
+    setMicMuted(true);
+    syncLocalVadRef.current?.();
+  }, [isMock]);
+
+  const schedulePttStop = useCallback(() => {
+    if (!pttActiveRef.current) return;
+    if (pttReleaseTimerRef.current !== null) {
+      window.clearTimeout(pttReleaseTimerRef.current);
+    }
+    pttReleaseTimerRef.current = window.setTimeout(() => {
+      pttReleaseTimerRef.current = null;
+      stopPttImmediate();
+    }, PTT_RELEASE_TAIL_MS);
+  }, [stopPttImmediate]);
+
+  useEffect(() => {
+    if (!capturingPttKey) return;
+    const onCaptureKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === "Escape") {
+        setCapturingPttKey(false);
+        return;
+      }
+      const next: PttSettings = {
+        ...pttSettingsRef.current,
+        keyCode: e.code,
+      };
+      pttSettingsRef.current = next;
+      setPttSettings(next);
+      savePttSettings(session.identity, next);
+      setCapturingPttKey(false);
+    };
+    window.addEventListener("keydown", onCaptureKey, true);
+    return () => window.removeEventListener("keydown", onCaptureKey, true);
+  }, [capturingPttKey, session.identity]);
+
+  useEffect(() => {
+    if (!pttSettings.enabled || capturingPttKey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== pttSettingsRef.current.keyCode || e.repeat) return;
+      if (isEditableTarget(e.target) && !isNonTypingKeyCode(e.code)) return;
+      if (e.code === "Space") e.preventDefault();
+      startPtt();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== pttSettingsRef.current.keyCode) return;
+      schedulePttStop();
+    };
+    const onBlur = () => {
+      stopPttImmediate();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) stopPttImmediate();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [
+    pttSettings.enabled,
+    capturingPttKey,
+    startPtt,
+    schedulePttStop,
+    stopPttImmediate,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (pttReleaseTimerRef.current !== null) {
+        window.clearTimeout(pttReleaseTimerRef.current);
+        pttReleaseTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  async function enablePttMode() {
+    const next: PttSettings = {
+      ...pttSettingsRef.current,
+      enabled: true,
+      warningSeen: true,
+    };
+    pttSettingsRef.current = next;
+    setPttSettings(next);
+    savePttSettings(session.identity, next);
+    setPttWarningPending(false);
+    stopPttImmediate();
+  }
+
+  function handleSelectPttMode() {
+    if (pttSettings.enabled) return;
+    if (!pttSettings.warningSeen) {
+      setPttWarningPending(true);
+      return;
+    }
+    void enablePttMode();
+  }
+
+  async function handleSelectOpenMicMode() {
+    setPttWarningPending(false);
+    setCapturingPttKey(false);
+    if (pttReleaseTimerRef.current !== null) {
+      window.clearTimeout(pttReleaseTimerRef.current);
+      pttReleaseTimerRef.current = null;
+    }
+    pttActiveRef.current = false;
+    setPttActive(false);
+    const next: PttSettings = {
+      ...pttSettingsRef.current,
+      enabled: false,
+    };
+    pttSettingsRef.current = next;
+    setPttSettings(next);
+    savePttSettings(session.identity, next);
+    selfMutedRef.current = false;
+    if (hardMutedRef.current || deafenedRef.current) return;
+    if (isMock) {
+      setMicMuted(false);
+      setParticipants((prev) =>
+        prev.map((p) => (p.isLocal ? { ...p, isMicMuted: false } : p)),
+      );
+      return;
+    }
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      await room.localParticipant.setMicrophoneEnabled(true);
+      setMicMuted(false);
+      setMicError(false);
+      syncLocalVadRef.current?.();
+    } catch {
+      setMicError(true);
+    }
+  }
+
+  function handleSendChat(e: FormEvent) {
+    e.preventDefault();
+    const text = chatDraft.trim().slice(0, CHAT_MAX_LEN);
+    if (!text) return;
+    const localView = participants.find((p) => p.isLocal);
+    const localName =
+      localView?.name || roomRef.current?.localParticipant.name || session.identity;
+    const msg: ChatMessage = {
+      id: `${session.identity}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+      senderIdentity: session.identity,
+      senderName: localName,
+      senderIsHost: session.isHost,
+      text,
+      sentAt: Date.now(),
+    };
+    const next = mergeChatMessages(chatMessagesRef.current, [msg]);
+    chatMessagesRef.current = next;
+    setChatMessages(next);
+    setChatDraft("");
+    chatPublishRef.current?.({ type: "chat-msg", msg });
+  }
+
   async function toggleMic() {
-    if (hardMuted) return;
+    if (hardMuted || pttSettingsRef.current.enabled) return;
     const nextMuted = !micMuted;
     selfMutedRef.current = nextMuted;
     if (isMock) {
@@ -1270,12 +1905,13 @@ export function DebriefPanel({
       ),
     );
     if (nextDeafened) {
+      if (pttActiveRef.current) stopPttImmediate();
       if (!micMuted) {
         await room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
         setMicMuted(true);
       }
     } else {
-      if (!selfMutedRef.current && !hardMuted) {
+      if (!selfMutedRef.current && !hardMuted && !pttSettingsRef.current.enabled) {
         await room.localParticipant.setMicrophoneEnabled(true).catch(() => {});
         setMicMuted(false);
       }
@@ -1438,6 +2074,37 @@ export function DebriefPanel({
         </div>
       </div>
 
+      {/* Voice / Chat tab bar */}
+      <div className="grid grid-cols-2 border-b border-[#2e3439] bg-[#14181a]/50 shrink-0">
+        <button
+          type="button"
+          onClick={() => setActiveTab("voice")}
+          className={`h-[34px] text-[12px] font-medium transition-colors border-b-2 ${
+            activeTab === "voice"
+              ? "border-[#f4db50] text-white bg-[#202427]/60"
+              : "border-transparent text-white/55 hover:text-white/85"
+          }`}
+        >
+          {t("debrief.tabs.voice")}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("chat")}
+          className={`h-[34px] text-[12px] font-medium transition-colors border-b-2 flex items-center justify-center gap-1.5 ${
+            activeTab === "chat"
+              ? "border-[#f4db50] text-white bg-[#202427]/60"
+              : "border-transparent text-white/55 hover:text-white/85"
+          }`}
+        >
+          <span>{t("debrief.tabs.chat")}</span>
+          {unreadChat > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[#f4db50] text-[#202427] text-[10px] leading-none font-semibold font-mono">
+              {unreadChat > 99 ? "99+" : unreadChat}
+            </span>
+          )}
+        </button>
+      </div>
+
       {/* Audio playback / mic warnings */}
       {!canPlaybackAudio && (
         <div className="px-3 pt-2.5 shrink-0">
@@ -1467,8 +2134,9 @@ export function DebriefPanel({
         </div>
       )}
 
-      {/* Participant list */}
-      <div className="flex-1 min-h-0 overflow-y-auto ts-thin-scrollbar p-2 flex flex-col gap-1">
+      {activeTab === "voice" ? (
+        /* Participant list */
+        <div className="flex-1 min-h-0 overflow-y-auto ts-thin-scrollbar p-2 flex flex-col gap-1">
         {participants.map((p) => {
           const vol = volumes[p.identity] ?? 1;
           const isLocallyMuted = !p.isLocal && Boolean(localMuted[p.identity]);
@@ -1703,11 +2371,156 @@ export function DebriefPanel({
             </div>
           );
         })}
-      </div>
+        </div>
+      ) : (
+        /* Text chat tab */
+        <div className="flex-1 min-h-0 flex flex-col">
+          <div
+            ref={chatListRef}
+            onScroll={() => {
+              const el = chatListRef.current;
+              if (!el) return;
+              chatNearBottomRef.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            }}
+            className="flex-1 min-h-0 overflow-y-auto ts-thin-scrollbar p-2.5 flex flex-col gap-2"
+          >
+            {chatMessages.length === 0 ? (
+              <div className="my-auto text-center text-[12px] text-white/40 px-4">
+                {t("debrief.chat.empty")}
+              </div>
+            ) : (
+              chatMessages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className="rounded-[8px] bg-[#14181a]/75 border border-[#2e3439]/70 px-2.5 py-1.5 flex flex-col gap-0.5"
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span
+                      className={`text-[11px] font-medium truncate ${
+                        msg.senderIsHost ? "text-[#f4db50]" : "text-white/90"
+                      }`}
+                    >
+                      {msg.senderName}
+                    </span>
+                    <span className="text-[10px] font-mono text-white/35 shrink-0">
+                      {formatChatTime(msg.sentAt)}
+                    </span>
+                  </div>
+                  <div className="text-[12px] leading-[16px] text-white/85 whitespace-pre-wrap break-words">
+                    {renderChatText(msg.text)}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
 
-      {/* Collapsible audio device settings */}
+          <form
+            onSubmit={handleSendChat}
+            className="p-2 border-t border-[#2e3439] flex items-center gap-1.5 shrink-0"
+          >
+            <input
+              type="text"
+              value={chatDraft}
+              onChange={(e) => setChatDraft(e.target.value)}
+              maxLength={CHAT_MAX_LEN}
+              placeholder={t("debrief.chat.placeholder")}
+              className="flex-1 min-w-0 h-[32px] rounded-[6px] bg-[#14181a] border border-[#2e3439] px-2.5 text-[12px] text-white placeholder:text-white/35 focus:outline-none focus:border-[#f4db50]/60"
+            />
+            <button
+              type="submit"
+              disabled={!chatDraft.trim()}
+              title={t("debrief.chat.send")}
+              aria-label={t("debrief.chat.send")}
+              className="w-[32px] h-[32px] rounded-[6px] bg-[#f4db50] text-[#202427] hover:bg-[#f9e278] disabled:bg-[#2e3439] disabled:text-white/30 flex items-center justify-center shrink-0 transition-colors"
+            >
+              <SendIcon className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Collapsible audio device & input-mode settings */}
       {settingsOpen && (
-        <div className="px-3 py-2.5 border-t border-[#2e3439] bg-[#14181a]/70 flex flex-col gap-2 shrink-0">
+        <div className="px-3 py-2.5 border-t border-[#2e3439] bg-[#14181a]/70 flex flex-col gap-2.5 shrink-0">
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] text-white/50">
+              {t("debrief.ptt.modeLabel")}
+            </label>
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-[6px] bg-[#14181a] border border-[#2e3439]">
+              <button
+                type="button"
+                onClick={() => void handleSelectOpenMicMode()}
+                className={`h-[26px] rounded-[4px] text-[11px] font-medium transition-colors ${
+                  !pttSettings.enabled && !pttWarningPending
+                    ? "bg-[#2e3439] text-white"
+                    : "text-white/55 hover:text-white/85"
+                }`}
+              >
+                {t("debrief.ptt.openMic")}
+              </button>
+              <button
+                type="button"
+                onClick={handleSelectPttMode}
+                className={`h-[26px] rounded-[4px] text-[11px] font-medium transition-colors ${
+                  pttSettings.enabled || pttWarningPending
+                    ? "bg-[#f4db50] text-[#202427]"
+                    : "text-white/55 hover:text-white/85"
+                }`}
+              >
+                {t("debrief.ptt.pushToTalk")}
+              </button>
+            </div>
+          </div>
+
+          {pttWarningPending && (
+            <div className="rounded-[6px] bg-[#f4db50]/10 border border-[#f4db50]/35 p-2 flex flex-col gap-1.5">
+              <div className="text-[11px] font-semibold text-[#f4db50]">
+                {t("debrief.ptt.warningTitle")}
+              </div>
+              <div className="text-[11px] leading-[15px] text-white/80">
+                {t("debrief.ptt.warningBody")}
+              </div>
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => void enablePttMode()}
+                  className="flex-1 h-[26px] rounded-[5px] bg-[#f4db50] text-[#202427] hover:bg-[#f9e278] text-[11px] font-medium transition-colors"
+                >
+                  {t("debrief.ptt.warningConfirm")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPttWarningPending(false)}
+                  className="h-[26px] px-2.5 rounded-[5px] bg-[#2e3439] text-white/80 hover:bg-[#3a4249] text-[11px] font-medium transition-colors"
+                >
+                  {t("debrief.ptt.warningCancel")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pttSettings.enabled && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-white/50">
+                {t("debrief.ptt.keyLabel")}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCapturingPttKey((cur) => !cur)}
+                className={`h-[26px] px-2.5 rounded-[4px] border text-[11px] font-mono transition-colors ${
+                  capturingPttKey
+                    ? "bg-[#f4db50]/15 border-[#f4db50] text-[#f4db50] animate-pulse"
+                    : "bg-[#14181a] border-[#2e3439] text-white hover:border-white/30"
+                }`}
+              >
+                {capturingPttKey
+                  ? t("debrief.ptt.pressKey")
+                  : formatKeyCode(pttSettings.keyCode)}
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-col gap-1">
             <label className="text-[11px] text-white/50">
               {t("debrief.panel.micDevice")}
@@ -1763,32 +2576,75 @@ export function DebriefPanel({
       {/* Footer controls */}
       <div className="p-3 border-t border-[#2e3439] flex flex-col gap-2 shrink-0">
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={toggleMic}
-            disabled={hardMuted}
-            title={
-              hardMuted
-                ? t("debrief.panel.hardMutedNotice")
-                : micMuted
-                  ? t("debrief.panel.unmute")
-                  : t("debrief.panel.mute")
-            }
-            className={`flex-1 h-[36px] rounded-[6px] flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-              micMuted
-                ? "bg-[#f26f63]/20 text-[#f26f63] hover:bg-[#f26f63]/30"
-                : "bg-[#2e3439] text-white hover:bg-[#3a4249]"
-            }`}
-          >
-            {micMuted ? (
-              <MicOffIcon className="w-4 h-4 shrink-0" />
-            ) : (
-              <MicOnIcon className="w-4 h-4 shrink-0" />
-            )}
-            <span className="leading-none translate-y-[1px]">
-              {micMuted ? t("debrief.panel.unmute") : t("debrief.panel.mute")}
-            </span>
-          </button>
+          {pttSettings.enabled ? (
+            <button
+              type="button"
+              disabled={hardMuted || deafened}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                startPtt();
+              }}
+              onPointerUp={schedulePttStop}
+              onPointerCancel={stopPttImmediate}
+              onPointerLeave={() => {
+                if (pttActiveRef.current) schedulePttStop();
+              }}
+              title={
+                hardMuted
+                  ? t("debrief.panel.hardMutedNotice")
+                  : deafened
+                    ? t("debrief.panel.deafened")
+                    : t("debrief.ptt.holdHint", {
+                        key: formatKeyCode(pttSettings.keyCode),
+                      })
+              }
+              className={`flex-1 h-[36px] rounded-[6px] flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors select-none disabled:opacity-40 disabled:cursor-not-allowed ${
+                pttActive
+                  ? "bg-[#4ade80]/20 text-[#4ade80] ring-1 ring-[#4ade80]/50"
+                  : "bg-[#2e3439] text-white/85 hover:bg-[#3a4249]"
+              }`}
+            >
+              {pttActive ? (
+                <MicOnIcon className="w-4 h-4 shrink-0" />
+              ) : (
+                <MicOffIcon className="w-4 h-4 shrink-0" />
+              )}
+              <span className="leading-none translate-y-[1px] truncate">
+                {pttActive
+                  ? t("debrief.ptt.talking")
+                  : t("debrief.ptt.holdHint", {
+                      key: formatKeyCode(pttSettings.keyCode),
+                    })}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={toggleMic}
+              disabled={hardMuted}
+              title={
+                hardMuted
+                  ? t("debrief.panel.hardMutedNotice")
+                  : micMuted
+                    ? t("debrief.panel.unmute")
+                    : t("debrief.panel.mute")
+              }
+              className={`flex-1 h-[36px] rounded-[6px] flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                micMuted
+                  ? "bg-[#f26f63]/20 text-[#f26f63] hover:bg-[#f26f63]/30"
+                  : "bg-[#2e3439] text-white hover:bg-[#3a4249]"
+              }`}
+            >
+              {micMuted ? (
+                <MicOffIcon className="w-4 h-4 shrink-0" />
+              ) : (
+                <MicOnIcon className="w-4 h-4 shrink-0" />
+              )}
+              <span className="leading-none translate-y-[1px]">
+                {micMuted ? t("debrief.panel.unmute") : t("debrief.panel.mute")}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1865,6 +2721,11 @@ export function DebriefPanel({
           <span className={`w-2 h-2 rounded-full ${statusColor}`} />
           <span>{isPlanRoom ? t("planRoom.panel.title") : t("debrief.panel.title")}</span>
           <span className="font-mono text-white/60">{participants.length}</span>
+          {unreadChat > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[#f4db50] text-[#202427] text-[10px] leading-none font-semibold font-mono">
+              {unreadChat > 99 ? "99+" : unreadChat}
+            </span>
+          )}
         </button>
       )}
 
@@ -1959,6 +2820,14 @@ function GearIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden>
       <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.4" />
       <path d="M8 2v1.3M8 12.7V14M2 8h1.3M12.7 8H14M3.8 3.8l.9.9M11.3 11.3l.9.9M12.2 3.8l-.9.9M4.7 11.3l-.9.9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function SendIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden>
+      <path d="M14 2 7.2 8.8M14 2l-4.2 12-2.6-5.2L2 6.2 14 2Z" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

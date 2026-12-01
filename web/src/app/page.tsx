@@ -555,6 +555,7 @@ export default function Page() {
   const debriefSyncDriverIdRef = useRef<string | null>(debriefSyncDriverId);
   debriefSyncDriverIdRef.current = debriefSyncDriverId;
   const [debriefSyncHostName, setDebriefSyncHostName] = useState("");
+  const [confirmTakeControl, setConfirmTakeControl] = useState(false);
   const [debriefPointer, setDebriefPointer] = useState<DebriefPointer | null>(null);
   const [planPointers, setPlanPointers] = useState<Record<string, MapPointer>>({});
 
@@ -620,6 +621,11 @@ export default function Page() {
       debriefToastTimerRef.current = null;
     }, 3200);
   }, []);
+
+  const tRef = useRef(t);
+  tRef.current = t;
+  const showDebriefToastRef = useRef(showDebriefToast);
+  showDebriefToastRef.current = showDebriefToast;
 
   const buildVoiceUrl = useCallback((session: DebriefSession) => {
     if (session.kind === "plan") {
@@ -703,6 +709,7 @@ export default function Page() {
       setDebriefSyncDriverId(null);
       debriefSyncDriverIdRef.current = null;
       setDebriefSyncHostName("");
+      setConfirmTakeControl(false);
       setDebriefPointer(null);
       pendingSyncStateRef.current = null;
       pendingSyncCameraRef.current = null;
@@ -2347,6 +2354,7 @@ export default function Page() {
 
   function handleToggleDebriefSync(next: boolean) {
     if (next && mode !== "replay") return;
+    setConfirmTakeControl(false);
     setDebriefSyncEnabled(next);
     if (next) {
       const id = debriefSession?.identity ?? null;
@@ -2453,7 +2461,7 @@ export default function Page() {
   applyRemoteSyncStateRef.current = applyRemoteSyncState;
 
   const handleReceiveSyncPacket = useCallback(
-    (packet: DebriefSyncPacket, senderIdentity: string) => {
+    (packet: DebriefSyncPacket, senderIdentity: string, senderName?: string) => {
       if (packet.type === "sync-request") {
         if (!isSyncDriverRef.current) return;
         const snap = buildSyncSnapshotRef.current();
@@ -2464,7 +2472,16 @@ export default function Page() {
       }
       if (senderIdentity === debriefSessionRef.current?.identity) return;
       if (packet.type === "sync-state") {
+        const prevDriverId = debriefSyncDriverIdRef.current;
         if (packet.state.syncEnabled) {
+          if (prevDriverId && prevDriverId !== senderIdentity) {
+            showDebriefToastRef.current(
+              tRef.current("debrief.sync.toastHostChanged", {
+                host: packet.state.hostName || senderName || "Admin",
+              }),
+            );
+          }
+          setConfirmTakeControl(false);
           setDebriefSyncDriverId(senderIdentity);
           debriefSyncDriverIdRef.current = senderIdentity;
           applyRemoteSyncStateRef.current(packet.state);
@@ -2472,6 +2489,7 @@ export default function Page() {
           !debriefSyncDriverIdRef.current ||
           debriefSyncDriverIdRef.current === senderIdentity
         ) {
+          setConfirmTakeControl(false);
           setDebriefSyncDriverId(null);
           debriefSyncDriverIdRef.current = null;
           applyRemoteSyncStateRef.current(packet.state);
@@ -2519,6 +2537,7 @@ export default function Page() {
           setDebriefSyncEnabled(false);
           setDebriefSyncDriverId(null);
           debriefSyncDriverIdRef.current = null;
+          setConfirmTakeControl(false);
           setDebriefPointer(null);
         }, 5000);
       }
@@ -4236,46 +4255,95 @@ export default function Page() {
 
         {/* Sync status / host toggle — sits right above whichever control panel
             is active on desktop. */}
-        {debriefSession?.isHost && mode === "replay" && (
-          <div
-            className={`hidden md:flex pointer-events-auto bg-[#202427] border rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] items-center justify-between gap-3 shrink-0 transition-colors ${
-              debriefSyncEnabled ? "border-[#f4db50]/40" : "border-[#2e3439]"
-            }`}
-          >
-            <div className="min-w-0 flex-1 flex items-start gap-2.5">
-              <span
-                className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
-                  debriefSyncEnabled ? "bg-[#f4db50] animate-pulse" : "bg-white/25"
-                }`}
-              />
-              <div className="min-w-0 flex-1">
-                <div
-                  className={`text-[13px] leading-[18px] font-medium ${
-                    debriefSyncEnabled ? "text-[#f4db50]" : "text-white"
-                  }`}
-                >
-                  {t("debrief.sync.toggle")}
-                </div>
-                {isSyncDriver ? (
-                  <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
-                    {t("debrief.sync.ctrlHint")}
-                  </div>
-                ) : debriefSyncEnabled ? (
-                  <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
-                    {t("debrief.sync.takeControl", {
+        {debriefSession?.kind !== "plan" &&
+          debriefSession?.isHost &&
+          mode === "replay" &&
+          (debriefSyncEnabled && !isSyncDriver ? (
+            <div className="hidden md:flex pointer-events-auto bg-[#202427] border border-[#f4db50]/40 rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] flex-col gap-2.5 shrink-0">
+              <div className="flex items-start gap-2.5">
+                <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] leading-[18px] font-medium text-[#f4db50]">
+                    {t("debrief.sync.bannerTitle", {
                       host: debriefSyncHostName || "Admin",
                     })}
                   </div>
-                ) : null}
+                  <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
+                    {t("debrief.sync.bannerBody")}
+                  </div>
+                </div>
               </div>
+              {confirmTakeControl ? (
+                <div className="flex flex-col gap-1.5 pt-2 border-t border-[#2e3439]">
+                  <div className="text-[11px] leading-[15px] text-white/80">
+                    {t("debrief.sync.takeControlConfirm", {
+                      host: debriefSyncHostName || "Admin",
+                    })}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmTakeControl(false);
+                        handleToggleDebriefSync(true);
+                      }}
+                      className="flex-1 h-[28px] rounded-[6px] bg-[#f4db50] text-[#202427] hover:bg-[#f9e278] text-[11px] font-medium transition-colors"
+                    >
+                      {t("debrief.sync.takeControlYes")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmTakeControl(false)}
+                      className="flex-1 h-[28px] rounded-[6px] bg-[#2e3439] text-white/80 hover:bg-[#3a4249] hover:text-white text-[11px] font-medium transition-colors"
+                    >
+                      {t("debrief.sync.takeControlCancel")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmTakeControl(true)}
+                  className="w-full h-[28px] rounded-[6px] bg-[#2e3439] hover:bg-[#3a4249] text-white/85 hover:text-white text-[11px] font-medium transition-colors"
+                >
+                  {t("debrief.sync.takeControlBtn")}
+                </button>
+              )}
             </div>
-            <Toggle
-              checked={isSyncDriver}
-              onChange={handleToggleDebriefSync}
-              ariaLabel={t("debrief.sync.toggle")}
-            />
-          </div>
-        )}
+          ) : (
+            <div
+              className={`hidden md:flex pointer-events-auto bg-[#202427] border rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] items-center justify-between gap-3 shrink-0 transition-colors ${
+                debriefSyncEnabled ? "border-[#f4db50]/40" : "border-[#2e3439]"
+              }`}
+            >
+              <div className="min-w-0 flex-1 flex items-start gap-2.5">
+                <span
+                  className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
+                    debriefSyncEnabled ? "bg-[#f4db50] animate-pulse" : "bg-white/25"
+                  }`}
+                />
+                <div className="min-w-0 flex-1">
+                  <div
+                    className={`text-[13px] leading-[18px] font-medium ${
+                      debriefSyncEnabled ? "text-[#f4db50]" : "text-white"
+                    }`}
+                  >
+                    {t("debrief.sync.toggle")}
+                  </div>
+                  {isSyncDriver && (
+                    <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
+                      {t("debrief.sync.ctrlHint")}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <Toggle
+                checked={isSyncDriver}
+                onChange={handleToggleDebriefSync}
+                ariaLabel={t("debrief.sync.toggle")}
+              />
+            </div>
+          ))}
 
         {isSyncedFollower && !debriefSession?.isHost && (
           <div className="hidden md:flex pointer-events-auto bg-[#202427] border border-[#f4db50]/40 rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] items-start gap-2.5 shrink-0">
@@ -4438,42 +4506,90 @@ export default function Page() {
               willChange: "transform",
             }}
           >
-            {debriefSession?.isHost && mode === "replay" && (
-              <div
-                className={`rounded-[8px] bg-[#14181a] border px-3 py-2 flex items-center justify-between gap-2 ${
-                  debriefSyncEnabled ? "border-[#f4db50]/40" : "border-[#2e3439]"
-                }`}
-              >
-                <div className="min-w-0 flex-1 flex items-center gap-2">
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      debriefSyncEnabled ? "bg-[#f4db50] animate-pulse" : "bg-white/25"
-                    }`}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={`text-[12px] font-medium truncate ${
-                        debriefSyncEnabled ? "text-[#f4db50]" : "text-white"
-                      }`}
-                    >
-                      {t("debrief.sync.toggle")}
-                    </div>
-                    {debriefSyncEnabled && !isSyncDriver && (
-                      <div className="text-[11px] text-white/60 truncate">
-                        {t("debrief.sync.takeControl", {
+            {debriefSession?.kind !== "plan" &&
+              debriefSession?.isHost &&
+              mode === "replay" &&
+              (debriefSyncEnabled && !isSyncDriver ? (
+                <div className="rounded-[8px] bg-[#14181a] border border-[#f4db50]/40 px-3 py-2 flex flex-col gap-2">
+                  <div className="flex items-start gap-2">
+                    <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[12px] font-medium text-[#f4db50]">
+                        {t("debrief.sync.bannerTitle", {
                           host: debriefSyncHostName || "Admin",
                         })}
                       </div>
-                    )}
+                      <div className="text-[11px] text-white/60">
+                        {t("debrief.sync.bannerBody")}
+                      </div>
+                    </div>
                   </div>
+                  {confirmTakeControl ? (
+                    <div className="flex flex-col gap-1.5 pt-1.5 border-t border-[#2e3439]">
+                      <div className="text-[11px] text-white/80">
+                        {t("debrief.sync.takeControlConfirm", {
+                          host: debriefSyncHostName || "Admin",
+                        })}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmTakeControl(false);
+                            handleToggleDebriefSync(true);
+                          }}
+                          className="flex-1 h-[28px] rounded-[6px] bg-[#f4db50] text-[#202427] hover:bg-[#f9e278] text-[11px] font-medium transition-colors"
+                        >
+                          {t("debrief.sync.takeControlYes")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmTakeControl(false)}
+                          className="flex-1 h-[28px] rounded-[6px] bg-[#2e3439] text-white/80 hover:bg-[#3a4249] hover:text-white text-[11px] font-medium transition-colors"
+                        >
+                          {t("debrief.sync.takeControlCancel")}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmTakeControl(true)}
+                      className="w-full h-[28px] rounded-[6px] bg-[#2e3439] hover:bg-[#3a4249] text-white/85 hover:text-white text-[11px] font-medium transition-colors"
+                    >
+                      {t("debrief.sync.takeControlBtn")}
+                    </button>
+                  )}
                 </div>
-                <Toggle
-                  checked={isSyncDriver}
-                  onChange={handleToggleDebriefSync}
-                  ariaLabel={t("debrief.sync.toggle")}
-                />
-              </div>
-            )}
+              ) : (
+                <div
+                  className={`rounded-[8px] bg-[#14181a] border px-3 py-2 flex items-center justify-between gap-2 ${
+                    debriefSyncEnabled ? "border-[#f4db50]/40" : "border-[#2e3439]"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 flex items-center gap-2">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        debriefSyncEnabled ? "bg-[#f4db50] animate-pulse" : "bg-white/25"
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className={`text-[12px] font-medium truncate ${
+                          debriefSyncEnabled ? "text-[#f4db50]" : "text-white"
+                        }`}
+                      >
+                        {t("debrief.sync.toggle")}
+                      </div>
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={isSyncDriver}
+                    onChange={handleToggleDebriefSync}
+                    ariaLabel={t("debrief.sync.toggle")}
+                  />
+                </div>
+              ))}
             {isSyncedFollower && !debriefSession?.isHost && (
               <div className="rounded-[8px] bg-[#14181a] border border-[#f4db50]/40 px-3 py-2 flex items-start gap-2">
                 <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1 shrink-0" />
