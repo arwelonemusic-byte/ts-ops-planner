@@ -14,6 +14,8 @@ import {
   Room,
   RoomEvent,
   Track,
+  TrackEvent,
+  type LocalAudioTrack,
   type Participant,
   type RemoteAudioTrack,
   type RemoteParticipant,
@@ -27,6 +29,10 @@ import {
 } from "@/lib/debrief";
 
 const VOL_STORAGE_KEY = "ts-ops-planner-debrief-vol-v1";
+const LOCAL_VAD_INTERVAL_MS = 40;
+const LOCAL_VAD_START_RMS = 0.015;
+const LOCAL_VAD_STOP_RMS = 0.008;
+const LOCAL_VAD_HOLD_MS = 250;
 
 interface ParsedMeta {
   role: "host" | "guest";
@@ -66,18 +72,27 @@ function isMicMutedFor(p: Participant): boolean {
   return pub.isMuted;
 }
 
-function toView(p: Participant, isDeafened: boolean): ParticipantView {
+function toView(
+  p: Participant,
+  isDeafened: boolean,
+  speakingOverride?: boolean,
+): ParticipantView {
   const meta = parseMeta(p.metadata);
   const canPublish = p.permissions?.canPublish ?? true;
   const hardMuted = meta.hardMuted || !canPublish;
+  const isMicMuted = isMicMutedFor(p);
+  const isSpeaking =
+    hardMuted || isMicMuted || isDeafened
+      ? false
+      : (speakingOverride ?? p.isSpeaking);
   return {
     identity: p.identity,
     name: p.name || p.identity,
     isLocal: p.isLocal,
     isHost: meta.role === "host",
     avatarUrl: meta.avatarUrl,
-    isSpeaking: p.isSpeaking,
-    isMicMuted: isMicMutedFor(p),
+    isSpeaking,
+    isMicMuted,
     hardMuted,
     isDeafened,
   };
@@ -249,6 +264,7 @@ export function DebriefPanel({
   const intentionalLeaveRef = useRef(false);
   const selfMutedRef = useRef(false);
   const remoteDeafenedRef = useRef<Set<string>>(new Set());
+  const syncLocalVadRef = useRef<(() => void) | null>(null);
   const onLeaveRef = useRef(onLeave);
   const onSyncSenderReadyRef = useRef(onSyncSenderReady);
   const onReceiveSyncPacketRef = useRef(onReceiveSyncPacket);
@@ -477,10 +493,30 @@ export function DebriefPanel({
     });
     roomRef.current = room;
 
+    let localSpeaking = false;
+    let localAnalyserActive = false;
+    let observedAudioTrack: LocalAudioTrack | null = null;
+    let observedMediaTrack: MediaStreamTrack | null = null;
+    let audioCtx: AudioContext | null = null;
+    let mediaSource: MediaStreamAudioSourceNode | null = null;
+    let analyser: AnalyserNode | null = null;
+    let vadBuffer: Float32Array<ArrayBuffer> | null = null;
+    let vadTimer: number | null = null;
+    let lastVoiceAt = 0;
+    let prevHostsKey: string | null = null;
+
     const syncSnapshot = () => {
       if (cancelled) return;
+      const localSpeakingOverride =
+        localAnalyserActive && audioCtx?.state === "running"
+          ? localSpeaking
+          : undefined;
       const list: ParticipantView[] = [
-        toView(room.localParticipant, deafenedRef.current),
+        toView(
+          room.localParticipant,
+          deafenedRef.current,
+          localSpeakingOverride,
+        ),
         ...Array.from(room.remoteParticipants.values()).map((p) =>
           toView(p, remoteDeafenedRef.current.has(p.identity)),
         ),
@@ -502,7 +538,11 @@ export function DebriefPanel({
           presentHosts.add(p.identity);
         }
       }
-      onPresentHostsChangeRef.current?.(presentHosts);
+      const hostsKey = Array.from(presentHosts).sort().join(",");
+      if (hostsKey !== prevHostsKey) {
+        prevHostsKey = hostsKey;
+        onPresentHostsChangeRef.current?.(presentHosts);
+      }
 
       // Guests can stay in voice only while at least one Discord member is present (60s grace window).
       if (
@@ -573,12 +613,166 @@ export function DebriefPanel({
       }
     };
 
+    const handleLocalTrackRestarted = () => {
+      syncLocalVad();
+    };
+
+    const teardownLocalVad = (resetSpeaking = true) => {
+      if (vadTimer !== null) {
+        window.clearInterval(vadTimer);
+        vadTimer = null;
+      }
+      if (observedAudioTrack) {
+        observedAudioTrack.off(TrackEvent.Restarted, handleLocalTrackRestarted);
+        observedAudioTrack = null;
+      }
+      observedMediaTrack = null;
+      try {
+        mediaSource?.disconnect();
+      } catch {
+        // ignore disconnect errors on teardown
+      }
+      try {
+        analyser?.disconnect();
+      } catch {
+        // ignore disconnect errors on teardown
+      }
+      mediaSource = null;
+      analyser = null;
+      vadBuffer = null;
+      localAnalyserActive = false;
+      if (audioCtx) {
+        const ctxToClose = audioCtx;
+        audioCtx = null;
+        ctxToClose.close().catch(() => {});
+      }
+      if (resetSpeaking && localSpeaking) {
+        localSpeaking = false;
+      }
+    };
+
+    const pollLocalVad = () => {
+      if (cancelled || !analyser || !vadBuffer || !observedMediaTrack) return;
+      if (audioCtx?.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+        return;
+      }
+      const pub = room.localParticipant.getTrackPublication(
+        Track.Source.Microphone,
+      );
+      if (
+        !pub ||
+        pub.isMuted ||
+        observedMediaTrack.readyState !== "live" ||
+        deafenedRef.current
+      ) {
+        if (localSpeaking) {
+          localSpeaking = false;
+          syncSnapshot();
+        }
+        return;
+      }
+      analyser.getFloatTimeDomainData(vadBuffer);
+      let sumSq = 0;
+      for (let i = 0; i < vadBuffer.length; i++) {
+        const sample = vadBuffer[i];
+        sumSq += sample * sample;
+      }
+      const rms = Math.sqrt(sumSq / vadBuffer.length);
+      const now = performance.now();
+      let nextSpeaking = localSpeaking;
+      if (rms >= LOCAL_VAD_START_RMS) {
+        lastVoiceAt = now;
+        nextSpeaking = true;
+      } else if (localSpeaking) {
+        if (rms >= LOCAL_VAD_STOP_RMS) {
+          lastVoiceAt = now;
+        } else if (now - lastVoiceAt >= LOCAL_VAD_HOLD_MS) {
+          nextSpeaking = false;
+        }
+      }
+      if (nextSpeaking !== localSpeaking) {
+        localSpeaking = nextSpeaking;
+        syncSnapshot();
+      }
+    };
+
+    function syncLocalVad() {
+      if (cancelled) return;
+      const pub = room.localParticipant.getTrackPublication(
+        Track.Source.Microphone,
+      );
+      const track = pub?.audioTrack as LocalAudioTrack | undefined;
+      const mst = track?.mediaStreamTrack;
+      if (
+        !pub ||
+        pub.isMuted ||
+        !track ||
+        !mst ||
+        mst.readyState !== "live" ||
+        deafenedRef.current
+      ) {
+        const wasSpeaking = localSpeaking;
+        teardownLocalVad(true);
+        if (wasSpeaking) syncSnapshot();
+        return;
+      }
+      if (
+        observedAudioTrack === track &&
+        observedMediaTrack === mst &&
+        analyser &&
+        audioCtx
+      ) {
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+        return;
+      }
+      teardownLocalVad(true);
+      const AudioCtx =
+        window.AudioContext ||
+        (window as Window & { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        const ctx = new AudioCtx();
+        if (ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+        const source = ctx.createMediaStreamSource(new MediaStream([mst]));
+        const node = ctx.createAnalyser();
+        node.fftSize = 512;
+        source.connect(node);
+        const buf = new Float32Array(node.fftSize);
+        audioCtx = ctx;
+        mediaSource = source;
+        analyser = node;
+        vadBuffer = buf;
+        observedAudioTrack = track;
+        observedMediaTrack = mst;
+        localAnalyserActive = true;
+        track.on(TrackEvent.Restarted, handleLocalTrackRestarted);
+        vadTimer = window.setInterval(pollLocalVad, LOCAL_VAD_INTERVAL_MS);
+      } catch {
+        teardownLocalVad(true);
+      }
+    }
+    syncLocalVadRef.current = syncLocalVad;
+
+    const handleLocalAudioChange = () => {
+      syncLocalVad();
+      syncSnapshot();
+    };
+
     room
       .on(RoomEvent.ConnectionStateChanged, (state) => {
         if (!cancelled) setConnState(state);
       })
       .on(RoomEvent.AudioPlaybackStatusChanged, () => {
-        if (!cancelled) setCanPlaybackAudio(room.canPlaybackAudio);
+        if (!cancelled) {
+          setCanPlaybackAudio(room.canPlaybackAudio);
+          syncLocalVad();
+        }
       })
       .on(RoomEvent.ParticipantConnected, (p) => {
         if (deafenedRef.current) {
@@ -654,10 +848,13 @@ export function DebriefPanel({
         }
         syncSnapshot();
       })
-      .on(RoomEvent.TrackMuted, syncSnapshot)
-      .on(RoomEvent.TrackUnmuted, syncSnapshot)
-      .on(RoomEvent.LocalTrackPublished, syncSnapshot)
-      .on(RoomEvent.LocalTrackUnpublished, syncSnapshot)
+      .on(RoomEvent.TrackMuted, handleLocalAudioChange)
+      .on(RoomEvent.TrackUnmuted, handleLocalAudioChange)
+      .on(RoomEvent.LocalTrackPublished, handleLocalAudioChange)
+      .on(RoomEvent.LocalTrackUnpublished, handleLocalAudioChange)
+      .on(RoomEvent.ActiveDeviceChanged, () => {
+        syncLocalVad();
+      })
       .on(RoomEvent.ActiveSpeakersChanged, syncSnapshot)
       .on(RoomEvent.ParticipantMetadataChanged, syncSnapshot)
       .on(RoomEvent.ParticipantPermissionsChanged, (prev, participant) => {
@@ -673,6 +870,7 @@ export function DebriefPanel({
           ) {
             room.localParticipant.setMicrophoneEnabled(true).catch(() => {});
           }
+          syncLocalVad();
         }
         syncSnapshot();
       })
@@ -750,6 +948,7 @@ export function DebriefPanel({
             if (!cancelled) setMicError(true);
           }
         }
+        syncLocalVad();
         syncSnapshot();
         await refreshDevices();
       } catch (e) {
@@ -763,6 +962,8 @@ export function DebriefPanel({
     return () => {
       cancelled = true;
       clearGuestTimer();
+      syncLocalVadRef.current = null;
+      teardownLocalVad(false);
       onSyncSenderReadyRef.current?.(null);
       for (const entry of audioEls.values()) {
         entry.track.detach(entry.el);
@@ -847,7 +1048,13 @@ export function DebriefPanel({
     publishDeafenState(room, nextDeafened);
     setParticipants((prev) =>
       prev.map((p) =>
-        p.isLocal ? { ...p, isDeafened: nextDeafened } : p,
+        p.isLocal
+          ? {
+              ...p,
+              isDeafened: nextDeafened,
+              isSpeaking: nextDeafened ? false : p.isSpeaking,
+            }
+          : p,
       ),
     );
     if (nextDeafened) {
@@ -861,6 +1068,7 @@ export function DebriefPanel({
         setMicMuted(false);
       }
     }
+    syncLocalVadRef.current?.();
   }
 
   async function handleEnableAudio() {
@@ -868,6 +1076,7 @@ export function DebriefPanel({
     if (!room) return;
     await room.startAudio().catch(() => {});
     setCanPlaybackAudio(room.canPlaybackAudio);
+    syncLocalVadRef.current?.();
   }
 
   function handleCopy() {
