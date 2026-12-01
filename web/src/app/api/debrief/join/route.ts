@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getViewer } from "@/lib/auth";
+import { logVoiceEvent } from "@/lib/voiceLog";
 import {
   createDebriefToken,
   DEBRIEF_ROOM_CODE,
@@ -59,6 +60,7 @@ export async function POST(req: NextRequest) {
   let avatarUrl: string | null = null;
   let isHost = false;
   let newGuestCookieId: string | null = null;
+  const createdRoom = Boolean(viewer && !room);
 
   if (viewer) {
     if (!room) {
@@ -131,6 +133,16 @@ export async function POST(req: NextRequest) {
     isHost,
     avatarUrl,
     hardMuted,
+  });
+
+  void logVoiceEvent({
+    app: "planner",
+    kind: "debrief",
+    event: createdRoom ? "create" : "join",
+    code: DEBRIEF_ROOM_CODE,
+    user: name,
+    discordId: viewer?.discordId ?? null,
+    guest: !viewer,
   });
 
   const res = NextResponse.json(

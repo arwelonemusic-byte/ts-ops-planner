@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getViewer } from "@/lib/auth";
+import { logVoiceEvent } from "@/lib/voiceLog";
 import {
   createDebriefToken,
   getPublicLiveKitUrl,
@@ -134,6 +135,16 @@ export async function POST(
     isHost,
     avatarUrl,
     hardMuted,
+  });
+
+  void logVoiceEvent({
+    app: "planner",
+    kind: "plan",
+    event: "join",
+    code,
+    user: name,
+    discordId: viewer?.discordId ?? null,
+    guest: !viewer,
   });
 
   const res = NextResponse.json(
