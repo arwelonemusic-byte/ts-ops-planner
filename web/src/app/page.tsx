@@ -417,6 +417,7 @@ export default function Page() {
   // Tool & line drafting state.
   const [tool, setTool] = useState<Tool>("marker");
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importCodeOpen, setImportCodeOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -4135,7 +4136,7 @@ export default function Page() {
             )}
             {/* The 2D/3D viewport toggle moved to the top-right HUD cluster
                 (MapViewControls — mirrors TS Mission Builder). */}
-            <div className="relative">
+            <div ref={menuWrapRef} className="relative">
               <ToolSquare
                 active={menuOpen}
                 onClick={() => setMenuOpen((v) => !v)}
@@ -4144,6 +4145,7 @@ export default function Page() {
               />
               {menuOpen && (
                 <MenuDropdown
+                  triggerRef={menuWrapRef}
                   onClose={() => setMenuOpen(false)}
                   onClearAll={() => {
                     setMenuOpen(false);
@@ -5338,6 +5340,7 @@ function ToolSquare({
 }
 
 function MenuDropdown({
+  triggerRef,
   onClose,
   onClearAll,
   onImport,
@@ -5360,6 +5363,7 @@ function MenuDropdown({
   voiceLabel = "",
   onVoiceAction,
 }: {
+  triggerRef?: React.RefObject<HTMLDivElement | null>;
   onClose: () => void;
   onClearAll: () => void;
   onImport: () => void;
@@ -5395,11 +5399,20 @@ function MenuDropdown({
   const [sub, setSub] = useState<null | "map" | "language" | "mode" | "labelColor">(null);
   useEffect(() => {
     function onDoc(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      const target = e.target as Node | null;
+      if (target && triggerRef?.current?.contains(target)) return;
+      if (ref.current && !ref.current.contains(target)) onClose();
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
     }
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [onClose]);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [onClose, triggerRef]);
 
   const currentMapLabel =
     MAPS.find((m) => m.key === currentMapKey)?.label ?? currentMapKey;
