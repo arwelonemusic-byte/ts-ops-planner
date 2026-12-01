@@ -8,24 +8,37 @@ import {
   type DebriefRoomInfo,
   type DebriefSession,
 } from "@/lib/debrief";
+import { inspectPlanRoom, joinPlanRoom } from "@/lib/planRoom";
 import { HUB_URL } from "@/lib/hubLink";
 
 const NICK_STORAGE_KEY = "ts-ops-planner-debrief-nick-v1";
 
 type Stage =
   | { kind: "loading" }
+  | { kind: "notFound" }
+  | { kind: "authRequired" }
   | { kind: "error"; message: string }
   | { kind: "ready"; info: DebriefRoomInfo };
 
 export function DebriefJoinModal({
+  roomKind = "debrief",
+  roomCode,
+  requireAuthToCreate = false,
   onJoined,
   onClose,
 }: {
+  roomKind?: "debrief" | "plan";
+  roomCode?: string;
+  requireAuthToCreate?: boolean;
   onJoined: (session: DebriefSession) => void;
   onClose: () => void;
 }) {
   const { t } = useT();
-  const [stage, setStage] = useState<Stage>({ kind: "loading" });
+  const isPlan = roomKind === "plan";
+  const prefix = isPlan ? "planRoom" : "debrief";
+  const [stage, setStage] = useState<Stage>(() =>
+    requireAuthToCreate ? { kind: "authRequired" } : { kind: "loading" },
+  );
   const [nickname, setNickname] = useState(() => {
     if (typeof window === "undefined") return "";
     try {
@@ -38,12 +51,22 @@ export function DebriefJoinModal({
   const [joinError, setJoinError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (requireAuthToCreate) {
+      setStage({ kind: "authRequired" });
+      return;
+    }
     let cancelled = false;
-    inspectDebriefRoom()
+    const inspect = () =>
+      isPlan && roomCode ? inspectPlanRoom(roomCode) : inspectDebriefRoom();
+    inspect()
       .then((res) => {
         if (cancelled) return;
         if (!res.data) {
-          setStage({ kind: "error", message: res.error ?? "Error" });
+          if (res.status === 404 || res.error === "not_found") {
+            setStage({ kind: "notFound" });
+          } else {
+            setStage({ kind: "error", message: res.error ?? "Error" });
+          }
           return;
         }
         setStage({ kind: "ready", info: res.data });
@@ -58,7 +81,7 @@ export function DebriefJoinModal({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isPlan, roomCode, requireAuthToCreate]);
 
   // Poll every 5s when logged out and waiting for a Discord member to open the room.
   const waitingForMember =
@@ -66,10 +89,17 @@ export function DebriefJoinModal({
   useEffect(() => {
     if (!waitingForMember) return;
     let cancelled = false;
+    const inspect = () =>
+      isPlan && roomCode ? inspectPlanRoom(roomCode) : inspectDebriefRoom();
     const id = window.setInterval(() => {
-      inspectDebriefRoom()
+      inspect()
         .then((res) => {
-          if (cancelled || !res.data) return;
+          if (cancelled) return;
+          if (res.status === 404 || res.error === "not_found") {
+            setStage({ kind: "notFound" });
+            return;
+          }
+          if (!res.data) return;
           setStage({ kind: "ready", info: res.data });
         })
         .catch(() => {});
@@ -78,7 +108,7 @@ export function DebriefJoinModal({
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [waitingForMember]);
+  }, [waitingForMember, isPlan, roomCode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -110,27 +140,33 @@ export function DebriefJoinModal({
       }
     }
     try {
-      const res = await joinDebriefRoom(
-        stage.info.viewer ? undefined : trimmedNick,
-      );
+      const nick = stage.info.viewer ? undefined : trimmedNick;
+      const res =
+        isPlan && roomCode
+          ? await joinPlanRoom(roomCode, nick)
+          : await joinDebriefRoom(nick);
       if (res.session) {
         onJoined(res.session);
         return;
       }
-      if (res.error === "kicked") {
-        setJoinError(t("debrief.join.kicked"));
+      if (res.status === 404 || res.error === "not_found") {
+        setStage({ kind: "notFound" });
+      } else if (res.error === "kicked") {
+        setJoinError(t(`${prefix}.join.kicked`));
       } else if (res.error === "members_required") {
-        setJoinError(t("debrief.join.membersRequired"));
-        inspectDebriefRoom()
+        setJoinError(t(`${prefix}.join.membersRequired`));
+        const inspect =
+          isPlan && roomCode ? inspectPlanRoom(roomCode) : inspectDebriefRoom();
+        inspect
           .then((r) => {
             if (r.data) setStage({ kind: "ready", info: r.data });
           })
           .catch(() => {});
       } else {
-        setJoinError(res.error ?? t("debrief.join.failed"));
+        setJoinError(res.error ?? t(`${prefix}.join.failed`));
       }
     } catch (e) {
-      setJoinError(e instanceof Error ? e.message : t("debrief.join.failed"));
+      setJoinError(e instanceof Error ? e.message : t(`${prefix}.join.failed`));
     } finally {
       setJoining(false);
     }
@@ -174,7 +210,7 @@ export function DebriefJoinModal({
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-[#4ade80]" />
             <h2 className="font-slab text-[20px] leading-[24px] text-white font-medium">
-              {t("debrief.join.title")}
+              {t(`${prefix}.join.title`)}
             </h2>
           </div>
           <button
@@ -189,7 +225,42 @@ export function DebriefJoinModal({
 
         {stage.kind === "loading" && (
           <div className="py-6 text-center text-[14px] text-white/60">
-            {t("debrief.join.loading")}
+            {t(`${prefix}.join.loading`)}
+          </div>
+        )}
+
+        {stage.kind === "notFound" && (
+          <div className="flex flex-col gap-4">
+            <div className="rounded-[6px] bg-[#14181a] border border-[#2e3439] p-3 text-[13px] leading-[18px] text-white/75">
+              {t("planRoom.join.notFound")}
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 h-[38px] rounded-[6px] bg-[#2e3439] text-white text-[13px] font-medium hover:bg-[#3a4249]"
+              >
+                {t("action.close")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {stage.kind === "authRequired" && (
+          <div className="flex flex-col gap-4">
+            <div className="rounded-[6px] bg-[#14181a] border border-[#2e3439] p-3 text-[13px] leading-[18px] text-white/75">
+              {t("planRoom.join.authRequired")}
+            </div>
+            {renderDiscordButton()}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 h-[38px] rounded-[6px] bg-[#2e3439] text-white text-[13px] font-medium hover:bg-[#3a4249]"
+              >
+                {t("action.close")}
+              </button>
+            </div>
           </div>
         )}
 
@@ -290,7 +361,7 @@ export function DebriefJoinModal({
             ) : (
               <div className="flex flex-col gap-3">
                 <div className="rounded-[6px] bg-[#14181a] border border-[#2e3439] p-3 text-[12px] leading-[18px] text-white/70">
-                  {t("debrief.join.membersRequired")}
+                  {t(`${prefix}.join.membersRequired`)}
                 </div>
                 {renderDiscordButton()}
               </div>
@@ -317,7 +388,7 @@ export function DebriefJoinModal({
                   disabled={!canJoin}
                   className="px-5 h-[40px] rounded-[6px] bg-[#f4db50] text-[#202427] text-[13px] font-medium hover:bg-[#f9e278] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                 >
-                  {joining ? t("debrief.join.joining") : t("debrief.join.button")}
+                  {joining ? t("debrief.join.joining") : t(`${prefix}.join.button`)}
                 </button>
               )}
             </div>

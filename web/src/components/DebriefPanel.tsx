@@ -27,6 +27,15 @@ import {
   type DebriefSyncPacket,
   type DebriefSyncSender,
 } from "@/lib/debrief";
+import {
+  encodePlanPacketChunks,
+  moderatePlanRoom,
+  participantColor,
+  PLAN_SYNC_TOPIC,
+  PlanChunkAssembler,
+  type PlanSyncPacket,
+  type PlanSyncSender,
+} from "@/lib/planRoom";
 
 const VOL_STORAGE_KEY = "ts-ops-planner-debrief-vol-v1";
 const LOCAL_VAD_INTERVAL_MS = 40;
@@ -243,6 +252,10 @@ export function DebriefPanel({
   onSyncSenderReady,
   onReceiveSyncPacket,
   onPresentHostsChange,
+  onPlanSenderReady,
+  onReceivePlanPacket,
+  onRemoteParticipantLeft,
+  onParticipantsRosterChange,
 }: {
   session: DebriefSession;
   onCopyLink: () => void;
@@ -254,8 +267,20 @@ export function DebriefPanel({
     senderName: string,
   ) => void;
   onPresentHostsChange?: (hostIdentities: Set<string>) => void;
+  onPlanSenderReady?: (sender: PlanSyncSender | null) => void;
+  onReceivePlanPacket?: (
+    packet: PlanSyncPacket,
+    senderIdentity: string,
+    senderName: string,
+  ) => void;
+  onRemoteParticipantLeft?: (identity: string) => void;
+  onParticipantsRosterChange?: (
+    roster: { identity: string; isHost: boolean }[],
+  ) => void;
 }) {
   const { t } = useT();
+  const isPlanRoom = session.kind === "plan";
+  const noticePrefix = isPlanRoom ? "planRoom" : "debrief";
   const roomRef = useRef<Room | null>(null);
   const audioContainerRef = useRef<HTMLDivElement>(null);
   const audioElsRef = useRef<
@@ -269,12 +294,29 @@ export function DebriefPanel({
   const onSyncSenderReadyRef = useRef(onSyncSenderReady);
   const onReceiveSyncPacketRef = useRef(onReceiveSyncPacket);
   const onPresentHostsChangeRef = useRef(onPresentHostsChange);
+  const onPlanSenderReadyRef = useRef(onPlanSenderReady);
+  const onReceivePlanPacketRef = useRef(onReceivePlanPacket);
+  const onRemoteParticipantLeftRef = useRef(onRemoteParticipantLeft);
+  const onParticipantsRosterChangeRef = useRef(onParticipantsRosterChange);
   useEffect(() => {
     onLeaveRef.current = onLeave;
     onSyncSenderReadyRef.current = onSyncSenderReady;
     onReceiveSyncPacketRef.current = onReceiveSyncPacket;
     onPresentHostsChangeRef.current = onPresentHostsChange;
-  }, [onLeave, onSyncSenderReady, onReceiveSyncPacket, onPresentHostsChange]);
+    onPlanSenderReadyRef.current = onPlanSenderReady;
+    onReceivePlanPacketRef.current = onReceivePlanPacket;
+    onRemoteParticipantLeftRef.current = onRemoteParticipantLeft;
+    onParticipantsRosterChangeRef.current = onParticipantsRosterChange;
+  }, [
+    onLeave,
+    onSyncSenderReady,
+    onReceiveSyncPacket,
+    onPresentHostsChange,
+    onPlanSenderReady,
+    onReceivePlanPacket,
+    onRemoteParticipantLeft,
+    onParticipantsRosterChange,
+  ]);
 
   const isMock = Boolean(session.mock || session.url === "mock://local");
 
@@ -359,11 +401,116 @@ export function DebriefPanel({
     }
   }, [volumes, localMuted, deafened, selectedOutput, sinkSupported]);
 
-  // Mock mode cross-tab sync bridge via BroadcastChannel (for local side-by-side host + guest testing).
+  // Mock mode cross-tab sync bridge via BroadcastChannel (for local side-by-side testing).
   useEffect(() => {
     if (!isMock || typeof BroadcastChannel === "undefined") return;
-    const channel = new BroadcastChannel(`ts-debrief-mock:${session.code}`);
+    const channelName = isPlanRoom
+      ? `ts-plan-room-mock:${session.code}`
+      : `ts-debrief-mock:${session.code}`;
+    const channel = new BroadcastChannel(channelName);
     const tabId = Math.random().toString(36).slice(2);
+
+    if (isPlanRoom) {
+      const peers = new Map<string, { identity: string; isHost: boolean }>();
+      peers.set(session.identity, {
+        identity: session.identity,
+        isHost: session.isHost,
+      });
+      const emitRoster = () => {
+        onParticipantsRosterChangeRef.current?.(Array.from(peers.values()));
+      };
+      type MockPlanWireMsg =
+        | {
+            tabId: string;
+            kind: "plan-sync";
+            packet: PlanSyncPacket;
+            senderIdentity: string;
+            senderName: string;
+          }
+        | {
+            tabId: string;
+            kind: "hello" | "hello-ack" | "bye";
+            senderIdentity: string;
+            isHost: boolean;
+          };
+
+      const postPlanSync = (packet: PlanSyncPacket) => {
+        const msg: MockPlanWireMsg = {
+          tabId,
+          kind: "plan-sync",
+          packet,
+          senderIdentity: session.identity,
+          senderName: session.isCreator ? "Galaxy" : "Guest",
+        };
+        channel.postMessage(msg);
+      };
+
+      const planSender: PlanSyncSender = {
+        sendPacket: (packet) => postPlanSync(packet),
+        requestSync: () => postPlanSync({ type: "plan-request" }),
+      };
+
+      channel.onmessage = (ev: MessageEvent<MockPlanWireMsg>) => {
+        const msg = ev.data;
+        if (!msg || msg.tabId === tabId) return;
+        if (msg.kind === "hello" || msg.kind === "hello-ack") {
+          peers.set(msg.senderIdentity, {
+            identity: msg.senderIdentity,
+            isHost: msg.isHost,
+          });
+          emitRoster();
+          if (msg.kind === "hello") {
+            channel.postMessage({
+              tabId,
+              kind: "hello-ack",
+              senderIdentity: session.identity,
+              isHost: session.isHost,
+            } satisfies MockPlanWireMsg);
+          }
+          return;
+        }
+        if (msg.kind === "bye") {
+          peers.delete(msg.senderIdentity);
+          emitRoster();
+          onRemoteParticipantLeftRef.current?.(msg.senderIdentity);
+          return;
+        }
+        if (msg.kind === "plan-sync" && msg.packet) {
+          onReceivePlanPacketRef.current?.(
+            msg.packet,
+            msg.senderIdentity ?? "mock",
+            msg.senderName ?? "Mock",
+          );
+        }
+      };
+
+      emitRoster();
+      onPlanSenderReadyRef.current?.(planSender);
+      channel.postMessage({
+        tabId,
+        kind: "hello",
+        senderIdentity: session.identity,
+        isHost: session.isHost,
+      } satisfies MockPlanWireMsg);
+      planSender.requestSync();
+
+      const onBeforeUnload = () => {
+        channel.postMessage({
+          tabId,
+          kind: "bye",
+          senderIdentity: session.identity,
+          isHost: session.isHost,
+        } satisfies MockPlanWireMsg);
+      };
+      window.addEventListener("beforeunload", onBeforeUnload);
+
+      return () => {
+        window.removeEventListener("beforeunload", onBeforeUnload);
+        onBeforeUnload();
+        onPlanSenderReadyRef.current?.(null);
+        channel.close();
+      };
+    }
 
     type MockWireMsg =
       | {
@@ -467,7 +614,7 @@ export function DebriefPanel({
       onSyncSenderReadyRef.current?.(null);
       channel.close();
     };
-  }, [isMock, session.code, session.identity, session.isHost]);
+  }, [isMock, isPlanRoom, session.code, session.identity, session.isHost, session.isCreator]);
 
   useEffect(() => {
     if (isMock) return;
@@ -504,6 +651,8 @@ export function DebriefPanel({
     let vadTimer: number | null = null;
     let lastVoiceAt = 0;
     let prevHostsKey: string | null = null;
+    let prevRosterKey: string | null = null;
+    const planAssembler = new PlanChunkAssembler();
 
     const syncSnapshot = () => {
       if (cancelled) return;
@@ -532,6 +681,20 @@ export function DebriefPanel({
         setHardMuted(localView.hardMuted);
         setMicMuted(localView.isMicMuted || localView.hardMuted);
       }
+      if (isPlanRoom) {
+        const roster = list.map((p) => ({
+          identity: p.identity,
+          isHost: p.isHost,
+        }));
+        const rosterKey = roster
+          .map((r) => `${r.identity}:${r.isHost ? 1 : 0}`)
+          .sort()
+          .join(",");
+        if (rosterKey !== prevRosterKey) {
+          prevRosterKey = rosterKey;
+          onParticipantsRosterChangeRef.current?.(roster);
+        }
+      }
       const presentHosts = new Set<string>();
       for (const p of room.remoteParticipants.values()) {
         if (parseMeta(p.metadata).role === "host") {
@@ -559,7 +722,7 @@ export function DebriefPanel({
               if (cancelled || intentionalLeaveRef.current) return;
               intentionalLeaveRef.current = true;
               room.disconnect(true).catch(() => {});
-              onLeaveRef.current(t("debrief.notice.noMembers"));
+              onLeaveRef.current(t(`${noticePrefix}.notice.noMembers`));
             }, 60_000);
           }
         } else {
@@ -782,6 +945,7 @@ export function DebriefPanel({
       })
       .on(RoomEvent.ParticipantDisconnected, (p) => {
         remoteDeafenedRef.current.delete(p.identity);
+        onRemoteParticipantLeftRef.current?.(p.identity);
         for (const [k, entry] of audioElsRef.current.entries()) {
           if (entry.identity === p.identity) {
             entry.track.detach(entry.el);
@@ -808,7 +972,23 @@ export function DebriefPanel({
           }
           return;
         }
-        if (topic === "debrief-sync" && participant) {
+        if (topic === PLAN_SYNC_TOPIC && participant && isPlanRoom) {
+          try {
+            const raw = new TextDecoder().decode(payload);
+            const packet = planAssembler.accept(raw, participant.identity);
+            if (packet) {
+              onReceivePlanPacketRef.current?.(
+                packet,
+                participant.identity,
+                participant.name || participant.identity,
+              );
+            }
+          } catch {
+            // ignore malformed plan-sync packets
+          }
+          return;
+        }
+        if (topic === "debrief-sync" && participant && !isPlanRoom) {
           try {
             const packet = JSON.parse(
               new TextDecoder().decode(payload),
@@ -878,11 +1058,11 @@ export function DebriefPanel({
         if (cancelled || intentionalLeaveRef.current) return;
         let msg: string | undefined;
         if (reason === DisconnectReason.PARTICIPANT_REMOVED) {
-          msg = t("debrief.notice.kicked");
+          msg = t(`${noticePrefix}.notice.kicked`);
         } else if (reason === DisconnectReason.ROOM_DELETED) {
-          msg = t("debrief.notice.ended");
+          msg = t(`${noticePrefix}.notice.ended`);
         } else {
-          msg = t("debrief.notice.disconnected");
+          msg = t(`${noticePrefix}.notice.disconnected`);
         }
         onLeaveRef.current(msg);
       });
@@ -897,31 +1077,61 @@ export function DebriefPanel({
         setConnState(room.state);
         setCanPlaybackAudio(room.canPlaybackAudio);
 
-        const encoder = new TextEncoder();
-        const sendPacket = (
-          packet: DebriefSyncPacket,
-          reliable: boolean,
-          destinationIdentities?: string[],
-        ) => {
-          room.localParticipant
-            .publishData(encoder.encode(JSON.stringify(packet)), {
-              reliable,
-              topic: "debrief-sync",
-              ...(destinationIdentities ? { destinationIdentities } : {}),
-            })
-            .catch(() => {});
-        };
-        const sender: DebriefSyncSender = {
-          sendState: (state, destinationIdentities) =>
-            sendPacket({ type: "sync-state", state }, true, destinationIdentities),
-          sendCamera: (camera, reliable) =>
-            sendPacket({ type: "sync-camera", camera }, reliable),
-          sendPointer: (pointer, reliable) =>
-            sendPacket({ type: "sync-pointer", pointer }, reliable),
-          requestSync: () => sendPacket({ type: "sync-request" }, true),
-        };
-        onSyncSenderReadyRef.current?.(sender);
-        sender.requestSync();
+        if (isPlanRoom) {
+          const planSender: PlanSyncSender = {
+            sendPacket: (packet, reliable, destinationIdentities) => {
+              const chunks = encodePlanPacketChunks(packet);
+              for (const chunk of chunks) {
+                room.localParticipant
+                  .publishData(chunk, {
+                    reliable,
+                    topic: PLAN_SYNC_TOPIC,
+                    ...(destinationIdentities ? { destinationIdentities } : {}),
+                  })
+                  .catch(() => {});
+              }
+            },
+            requestSync: () => {
+              const chunks = encodePlanPacketChunks({ type: "plan-request" });
+              for (const chunk of chunks) {
+                room.localParticipant
+                  .publishData(chunk, {
+                    reliable: true,
+                    topic: PLAN_SYNC_TOPIC,
+                  })
+                  .catch(() => {});
+              }
+            },
+          };
+          onPlanSenderReadyRef.current?.(planSender);
+          planSender.requestSync();
+        } else {
+          const encoder = new TextEncoder();
+          const sendPacket = (
+            packet: DebriefSyncPacket,
+            reliable: boolean,
+            destinationIdentities?: string[],
+          ) => {
+            room.localParticipant
+              .publishData(encoder.encode(JSON.stringify(packet)), {
+                reliable,
+                topic: "debrief-sync",
+                ...(destinationIdentities ? { destinationIdentities } : {}),
+              })
+              .catch(() => {});
+          };
+          const sender: DebriefSyncSender = {
+            sendState: (state, destinationIdentities) =>
+              sendPacket({ type: "sync-state", state }, true, destinationIdentities),
+            sendCamera: (camera, reliable) =>
+              sendPacket({ type: "sync-camera", camera }, reliable),
+            sendPointer: (pointer, reliable) =>
+              sendPacket({ type: "sync-pointer", pointer }, reliable),
+            requestSync: () => sendPacket({ type: "sync-request" }, true),
+          };
+          onSyncSenderReadyRef.current?.(sender);
+          sender.requestSync();
+        }
 
         await room.startAudio().catch(() => {});
         if (!cancelled) {
@@ -953,7 +1163,7 @@ export function DebriefPanel({
         await refreshDevices();
       } catch (e) {
         if (!cancelled) {
-          const msg = e instanceof Error ? e.message : t("debrief.notice.failed");
+          const msg = e instanceof Error ? e.message : t(`${noticePrefix}.notice.failed`);
           onLeaveRef.current(msg);
         }
       }
@@ -962,9 +1172,11 @@ export function DebriefPanel({
     return () => {
       cancelled = true;
       clearGuestTimer();
+      planAssembler.clear();
       syncLocalVadRef.current = null;
       teardownLocalVad(false);
       onSyncSenderReadyRef.current?.(null);
+      onPlanSenderReadyRef.current?.(null);
       for (const entry of audioEls.values()) {
         entry.track.detach(entry.el);
         entry.el.remove();
@@ -1096,7 +1308,11 @@ export function DebriefPanel({
     setEnding(true);
     intentionalLeaveRef.current = true;
     try {
-      await moderateDebrief("end");
+      if (isPlanRoom) {
+        await moderatePlanRoom(session.code, "end");
+      } else {
+        await moderateDebrief("end");
+      }
     } catch {
       // ignore if already gone
     }
@@ -1132,7 +1348,11 @@ export function DebriefPanel({
     }
     setBusyIdentity(targetIdentity);
     try {
-      await moderateDebrief(action, targetIdentity);
+      if (isPlanRoom) {
+        await moderatePlanRoom(session.code, action, targetIdentity);
+      } else {
+        await moderateDebrief(action, targetIdentity);
+      }
     } catch {
       // ignore
     } finally {
@@ -1192,7 +1412,7 @@ export function DebriefPanel({
         <div className="flex items-center gap-2 min-w-0">
           <span className={`w-2 h-2 rounded-full shrink-0 ${statusColor}`} />
           <span className="font-slab text-[15px] leading-[20px] font-medium text-white truncate">
-            {t("debrief.panel.title")}
+            {isPlanRoom ? t("planRoom.panel.title") : t("debrief.panel.title")}
           </span>
           <span className="px-1.5 py-0.5 rounded-[4px] bg-[#14181a] text-[11px] font-mono text-white/60">
             {participants.length}
@@ -1255,6 +1475,7 @@ export function DebriefPanel({
           const displayVol = isLocallyMuted ? 0 : vol;
           const isExpanded = expandedUser === p.identity;
           const isBusy = busyIdentity === p.identity;
+          const pColor = isPlanRoom ? participantColor(p.identity) : null;
           return (
             <div
               key={p.identity}
@@ -1267,7 +1488,7 @@ export function DebriefPanel({
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                {/* Avatar with speaking ring */}
+                {/* Avatar with speaking / participant-color ring */}
                 <button
                   type="button"
                   onClick={() =>
@@ -1277,10 +1498,21 @@ export function DebriefPanel({
                     )
                   }
                   disabled={p.isLocal}
+                  style={
+                    pColor
+                      ? {
+                          boxShadow: p.isSpeaking
+                            ? `0 0 0 2px ${pColor}, 0 0 10px ${pColor}`
+                            : `0 0 0 2px ${pColor}`,
+                        }
+                      : undefined
+                  }
                   className={`relative w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-[11px] font-semibold transition-shadow ${
-                    p.isSpeaking
-                      ? "ring-2 ring-[#4ade80] shadow-[0_0_8px_rgba(74,222,128,0.5)]"
-                      : "ring-1 ring-white/15"
+                    pColor
+                      ? ""
+                      : p.isSpeaking
+                        ? "ring-2 ring-[#4ade80] shadow-[0_0_8px_rgba(74,222,128,0.5)]"
+                        : "ring-1 ring-white/15"
                   } ${p.isLocal ? "cursor-default" : "cursor-pointer"}`}
                   title={!p.isLocal ? t("debrief.panel.volume") : undefined}
                 >
@@ -1517,6 +1749,17 @@ export function DebriefPanel({
         </div>
       )}
 
+      {/* Compact Ctrl-pointer hint in Plan Together mode */}
+      {isPlanRoom && (
+        <div className="hidden md:flex items-center gap-2 px-3 py-2 border-t border-[#2e3439] bg-[#14181a]/50 text-[11px] leading-[15px] text-white/60 shrink-0">
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: participantColor(session.identity) }}
+          />
+          <span className="truncate">{t("debrief.sync.ctrlHint")}</span>
+        </div>
+      )}
+
       {/* Footer controls */}
       <div className="p-3 border-t border-[#2e3439] flex flex-col gap-2 shrink-0">
         <div className="flex items-center gap-1.5">
@@ -1620,7 +1863,7 @@ export function DebriefPanel({
           className="md:hidden fixed top-14 right-2 z-[1500] h-[36px] px-3 rounded-[8px] bg-[#202427] border border-[#2e3439] shadow-[0px_8px_20px_rgba(0,0,0,0.45)] flex items-center gap-2 text-[12px] font-medium text-white"
         >
           <span className={`w-2 h-2 rounded-full ${statusColor}`} />
-          <span>{t("debrief.panel.title")}</span>
+          <span>{isPlanRoom ? t("planRoom.panel.title") : t("debrief.panel.title")}</span>
           <span className="font-mono text-white/60">{participants.length}</span>
         </button>
       )}

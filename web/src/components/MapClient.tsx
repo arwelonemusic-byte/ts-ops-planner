@@ -29,7 +29,8 @@ import {
   replayVehicleBadgeHtml,
 } from "@/lib/replayMarkers";
 import type { VehicleKind } from "@/lib/replay";
-import type { DebriefCameraState, DebriefPointer } from "@/lib/debrief";
+import type { DebriefCameraState } from "@/lib/debrief";
+import { buildPointerHtml, type MapPointer } from "@/lib/planRoom";
 
 type RenderableBase = {
   id: string;
@@ -404,12 +405,34 @@ function CameraSyncEmitter({
   return null;
 }
 
-const DEBRIEF_POINTER_ICON = new DivIcon({
-  className: "",
-  html: `<div class="ts-debrief-pointer"><div class="ts-debrief-pointer-ring"></div><div class="ts-debrief-pointer-dot"></div></div>`,
-  iconSize: [0, 0],
-  iconAnchor: [0, 0],
-});
+const EMPTY_POINTERS: MapPointer[] = [];
+
+function PointerMarker({ pointer }: { pointer: MapPointer }) {
+  const icon = useMemo(
+    () =>
+      new DivIcon({
+        className: "",
+        html: buildPointerHtml({
+          id: pointer.id,
+          color: pointer.color,
+          name: pointer.name,
+          worldX: 0,
+          worldY: 0,
+        }),
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      }),
+    [pointer.id, pointer.color, pointer.name],
+  );
+  return (
+    <Marker
+      position={[pointer.worldY, pointer.worldX]}
+      icon={icon}
+      interactive={false}
+      pane="ts-debrief-pointer"
+    />
+  );
+}
 
 function ClickCapture({
   onClick,
@@ -1302,7 +1325,7 @@ export default function MapClient({
   rightOffset = false,
   interactionLocked = false,
   onCameraChange,
-  debriefPointer = null,
+  pointers = EMPTY_POINTERS,
 }: {
   mapConfig: MapConfig;
   /** Global web-only marker-label text color. "black" reads on light terrain;
@@ -1394,8 +1417,8 @@ export default function MapClient({
   interactionLocked?: boolean;
   /** Fires when the local user pans or zooms the 2D map. */
   onCameraChange?: (cam: DebriefCameraState, final: boolean) => void;
-  /** Live glowing pointer broadcast by the Debrief host while holding Ctrl. */
-  debriefPointer?: DebriefPointer | null;
+  /** Live glowing pointers broadcast while holding Ctrl (Debrief host or Plan Together participants). */
+  pointers?: MapPointer[];
 }) {
   const selectedMarker = markers.find((m) => m.selected) ?? null;
   const [zoom, setZoom] = useState<number>(-4);
@@ -1771,14 +1794,9 @@ export default function MapClient({
         name="ts-debrief-pointer"
         style={{ zIndex: 900, pointerEvents: "none" }}
       >
-        {debriefPointer && (
-          <Marker
-            position={[debriefPointer.worldY, debriefPointer.worldX]}
-            icon={DEBRIEF_POINTER_ICON}
-            interactive={false}
-            pane="ts-debrief-pointer"
-          />
-        )}
+        {pointers.map((p) => (
+          <PointerMarker key={p.id} pointer={p} />
+        ))}
       </Pane>
     </MapContainer>
 

@@ -265,6 +265,34 @@ const EN: Dict = {
   "debrief.notice.disconnected": "Disconnected from debrief voice.",
   "debrief.notice.failed": "Failed to connect to debrief voice.",
   "debrief.notice.noMembers": "All community members left the debrief room.",
+  "debrief.confirm.switchFromPlan": "Leave your current Plan Together room and switch to Debrief?",
+
+  "menu.planTogether": "Plan together",
+  "menu.planTogetherCopy": "Copy invite link",
+  "planRoom.toast.copied": "Planning room link copied to clipboard",
+  "planRoom.toast.createFailed": "Failed to start planning room",
+  "planRoom.toast.mapChanged": "{user} changed the map",
+  "planRoom.toast.layerImported": "{user} imported a mission layer",
+  "planRoom.toast.planLoaded": "{user} loaded a plan",
+  "planRoom.toast.cleared": "{user} cleared the plan",
+
+  "planRoom.join.title": "Plan Together",
+  "planRoom.join.loading": "Checking planning room…",
+  "planRoom.join.notFound": "This planning room has ended or does not exist.",
+  "planRoom.join.authRequired": "Sign in with Discord to create a Plan Together room and invite others.",
+  "planRoom.join.membersRequired": "Sign in with Discord to join, or wait until a community member is in the room.",
+  "planRoom.join.kicked": "You were removed from this planning room.",
+  "planRoom.join.failed": "Could not join the planning room.",
+  "planRoom.join.button": "Join Planning",
+
+  "planRoom.panel.title": "Plan together",
+
+  "planRoom.notice.kicked": "You were removed from the planning room.",
+  "planRoom.notice.ended": "Planning room ended by host.",
+  "planRoom.notice.disconnected": "Disconnected from planning voice.",
+  "planRoom.notice.failed": "Failed to connect to planning voice.",
+  "planRoom.notice.noMembers": "All community members left the planning room.",
+  "planRoom.confirm.switchFromDebrief": "Leave the current Debrief room and start Plan Together?",
 };
 
 const RU: Dict = {
@@ -537,6 +565,34 @@ const RU: Dict = {
   "debrief.notice.disconnected": "Соединение с голосовым разбором потеряно.",
   "debrief.notice.failed": "Не удалось подключиться к голосу.",
   "debrief.notice.noMembers": "Все участники сообщества покинули комнату разбора.",
+  "debrief.confirm.switchFromPlan": "Выйти из комнаты совместного планирования и перейти к разбору?",
+
+  "menu.planTogether": "Совместный план",
+  "menu.planTogetherCopy": "Скопировать ссылку-приглашение",
+  "planRoom.toast.copied": "Ссылка на совместное планирование скопирована",
+  "planRoom.toast.createFailed": "Не удалось создать комнату планирования",
+  "planRoom.toast.mapChanged": "{user} сменил карту",
+  "planRoom.toast.layerImported": "{user} импортировал слой миссии",
+  "planRoom.toast.planLoaded": "{user} загрузил план",
+  "planRoom.toast.cleared": "{user} очистил план",
+
+  "planRoom.join.title": "Совместное планирование",
+  "planRoom.join.loading": "Проверка комнаты…",
+  "planRoom.join.notFound": "Комната планирования завершена или не существует.",
+  "planRoom.join.authRequired": "Войдите через Discord, чтобы создать комнату совместного планирования и пригласить участников.",
+  "planRoom.join.membersRequired": "Войдите через Discord или дождитесь, пока в комнате будет хотя бы один участник сообщества.",
+  "planRoom.join.kicked": "Вы были исключены из этой комнаты планирования.",
+  "planRoom.join.failed": "Не удалось подключиться к комнате планирования.",
+  "planRoom.join.button": "Присоединиться",
+
+  "planRoom.panel.title": "Совместный план",
+
+  "planRoom.notice.kicked": "Вы были исключены из комнаты планирования.",
+  "planRoom.notice.ended": "Ведущий завершил комнату планирования.",
+  "planRoom.notice.disconnected": "Соединение с комнатой планирования потеряно.",
+  "planRoom.notice.failed": "Не удалось подключиться к голосу.",
+  "planRoom.notice.noMembers": "Все участники сообщества покинули комнату планирования.",
+  "planRoom.confirm.switchFromDebrief": "Выйти из текущего разбора и начать совместное планирование?",
 };
 
 export const STRINGS: Record<Locale, Dict> = { en: EN, ru: RU };

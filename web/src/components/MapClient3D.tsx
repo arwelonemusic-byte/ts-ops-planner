@@ -71,7 +71,8 @@ import {
   replayVehicleBadgeHtml,
   TRIANGLE_DESTROYED_HEX,
 } from "@/lib/replayMarkers";
-import type { DebriefCameraState, DebriefPointer } from "@/lib/debrief";
+import type { DebriefCameraState } from "@/lib/debrief";
+import { buildPointerHtml, type MapPointer } from "@/lib/planRoom";
 
 type Props = {
   mapConfig: MapConfig;
@@ -140,8 +141,8 @@ type Props = {
   interactionLocked?: boolean;
   /** Fires when the local user moves the 3D camera. */
   onCameraChange?: (cam: DebriefCameraState, final: boolean) => void;
-  /** Live glowing pointer broadcast by the Debrief host while holding Ctrl. */
-  debriefPointer?: DebriefPointer | null;
+  /** Live glowing pointers broadcast while holding Ctrl (Debrief host or Plan Together participants). */
+  pointers?: MapPointer[];
 };
 
 const POLAR_MIN = (1 * Math.PI) / 180;
@@ -286,6 +287,7 @@ type World = {
   badgeObjs: Map<number, CSS2DObject>;
   shotGroup: THREE.Group;
   pointerGroup: THREE.Group;
+  pointerNodes: Map<string, { sig: string; node: CSS2DObject }>;
   render: () => void;
   /** Lift markers this much above the sampled terrain elevation so they
    *  read clearly on slopes. depthTest is also off so this is mostly
@@ -851,7 +853,7 @@ export default function MapClient3D({
   rightOffset = false,
   interactionLocked = false,
   onCameraChange,
-  debriefPointer = null,
+  pointers,
 }: Props) {
   const mountRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<World | null>(null);
@@ -1026,6 +1028,7 @@ export default function MapClient3D({
       badgeObjs: new Map(),
       shotGroup,
       pointerGroup,
+      pointerNodes: new Map(),
       markerLiftM: 1.5,
       render: () => {
         // Marker meshes are world-aligned (yaw rotates them about the
@@ -2397,27 +2400,38 @@ export default function MapClient3D({
     world.tweenTo(endTar, world.minDistance);
   }, [mapFocus]);
 
-  // ===== Host Ctrl-pointer overlay ========================================
+  // ===== Ctrl-pointer overlay ========================================
   useEffect(() => {
     const world = worldRef.current;
     if (!world) return;
-    while (world.pointerGroup.children.length > 0) {
-      const child = world.pointerGroup.children[0];
-      world.pointerGroup.remove(child);
+    const list = pointers ?? [];
+    const activeIds = new Set(list.map((p) => p.id));
+    for (const [id, entry] of world.pointerNodes.entries()) {
+      if (!activeIds.has(id)) {
+        world.pointerGroup.remove(entry.node);
+        world.pointerNodes.delete(id);
+      }
     }
-    if (debriefPointer) {
-      const node = planCss2dNode(
-        `<div class="ts-debrief-pointer"><div class="ts-debrief-pointer-ring"></div><div class="ts-debrief-pointer-dot"></div></div>`,
+    for (const p of list) {
+      const sig = `${p.color ?? ""}|${p.name ?? ""}`;
+      let entry = world.pointerNodes.get(p.id);
+      if (!entry || entry.sig !== sig) {
+        if (entry) {
+          world.pointerGroup.remove(entry.node);
+        }
+        const node = planCss2dNode(buildPointerHtml(p));
+        entry = { sig, node };
+        world.pointerNodes.set(p.id, entry);
+        world.pointerGroup.add(node);
+      }
+      entry.node.position.set(
+        p.worldX,
+        meshY(world.grid, p.worldX, p.worldY) + 3,
+        -p.worldY,
       );
-      node.position.set(
-        debriefPointer.worldX,
-        meshY(world.grid, debriefPointer.worldX, debriefPointer.worldY) + 3,
-        -debriefPointer.worldY,
-      );
-      world.pointerGroup.add(node);
     }
     world.render();
-  }, [debriefPointer]);
+  }, [pointers]);
 
   const zoomBy = (factor: number) => {
     const world = worldRef.current;

@@ -96,6 +96,15 @@ import {
   type DebriefSyncState,
   type DebriefViewer,
 } from "@/lib/debrief";
+import {
+  createPlanRoom,
+  participantColor,
+  type MapPointer,
+  type PlanReplaceReason,
+  type PlanSyncPacket,
+  type PlanSyncSender,
+  type PlanSyncSnapshot,
+} from "@/lib/planRoom";
 
 type PickerTab = "military" | "vanilla" | "ts" | "favorites";
 
@@ -337,9 +346,17 @@ function normalizeStoredLines(raw: unknown): PlacedLine[] {
 export default function Page() {
   const { t, tp, locale, setLocale } = useT();
   const [markers, setMarkers] = useState<PlacedMarker[]>([]);
+  const markersRef = useRef(markers);
+  markersRef.current = markers;
   const [importedMarkers, setImportedMarkers] = useState<PlacedMarker[]>([]);
+  const importedMarkersRef = useRef(importedMarkers);
+  importedMarkersRef.current = importedMarkers;
   const [importedPolygons, setImportedPolygons] = useState<ImportedPolygon[]>([]);
+  const importedPolygonsRef = useRef(importedPolygons);
+  importedPolygonsRef.current = importedPolygons;
   const [lines, setLines] = useState<PlacedLine[]>([]);
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
@@ -474,6 +491,8 @@ export default function Page() {
   // while keeping the active tool selected. Reset whenever tool changes.
   const [mobileSheetHidden, setMobileSheetHidden] = useState(false);
   const [mapKey, setMapKey] = useState<string>(DEFAULT_MAP.key);
+  const mapKeyRef = useRef(mapKey);
+  mapKeyRef.current = mapKey;
   const mapConfig = findMap(mapKey);
   const [tLineColor, setTLineColor] = useState<ColorEntry>(DEFAULT_COLOR);
   const [tLineWidth, setTLineWidth] = useState<LineWidth>(DEFAULT_LINE_WIDTH);
@@ -484,10 +503,6 @@ export default function Page() {
   const [losSampler, setLosSampler] = useState<HeightmapSampler | null>(null);
   const [rulerMode, setRulerMode] = useState<"line" | "radial">("line");
   const [radial, setRadial] = useState<RadialLosResult | null>(null);
-  // When a line draft was started via Ctrl+click from another tool, remember
-  // which tool to restore once the draft commits or cancels. null means the
-  // user is in the Line tool normally.
-  const [quickLineFromTool, setQuickLineFromTool] = useState<Tool | null>(null);
   // Tracks when a layer (marker/line) click just fired, so the follow-up map
   // click (which Leaflet dispatches because paths bubble by default) can be
   // suppressed regardless of bubblingMouseEvents behavior.
@@ -505,21 +520,31 @@ export default function Page() {
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedCode, setSavedCode] = useState<string | null>(null);
+  const savedCodeRef = useRef(savedCode);
+  savedCodeRef.current = savedCode;
   const [saveError, setSaveError] = useState<string | null>(null);
   const [hubCtx, setHubCtx] = useState<HubContext | null>(null);
+  const hubCtxRef = useRef(hubCtx);
+  hubCtxRef.current = hubCtx;
   const [hubError, setHubError] = useState<string | null>(null);
   // While a hub link resolves the map, Leaflet isn't mounted: swapping maps
   // (a MapContainer remount) during its opening zoom animation throws
   // Leaflet's `_leaflet_pos` error. Set at hydration, cleared by openFromHub.
   const [hubHold, setHubHold] = useState(false);
 
-  // Debrief voice room (Stage 1 voice + Stage 2 admin-driven replay sync).
+  // Voice rooms: Debrief (/debrief, Replay tab) and Plan Together (/plan/<CODE>, Plan tab).
   const [debriefConfigured, setDebriefConfigured] = useState(false);
   const [debriefViewer, setDebriefViewer] = useState<DebriefViewer | null>(null);
+  const debriefViewerRef = useRef(debriefViewer);
+  debriefViewerRef.current = debriefViewer;
   const [debriefSession, setDebriefSession] = useState<DebriefSession | null>(null);
   const debriefSessionRef = useRef(debriefSession);
   debriefSessionRef.current = debriefSession;
-  const [debriefJoinOpen, setDebriefJoinOpen] = useState(false);
+  type VoiceJoinModalState =
+    | { kind: "debrief" }
+    | { kind: "plan"; code?: string; requireAuth?: boolean }
+    | null;
+  const [voiceJoinModal, setVoiceJoinModal] = useState<VoiceJoinModalState>(null);
   const [debriefBusy, setDebriefBusy] = useState(false);
   const [debriefToast, setDebriefToast] = useState<string | null>(null);
   const debriefToastTimerRef = useRef<number | null>(null);
@@ -530,9 +555,11 @@ export default function Page() {
   debriefSyncDriverIdRef.current = debriefSyncDriverId;
   const [debriefSyncHostName, setDebriefSyncHostName] = useState("");
   const [debriefPointer, setDebriefPointer] = useState<DebriefPointer | null>(null);
+  const [planPointers, setPlanPointers] = useState<Record<string, MapPointer>>({});
 
   const isSyncDriver = Boolean(
-    debriefSession?.isHost &&
+    debriefSession?.kind !== "plan" &&
+      debriefSession?.isHost &&
       debriefSyncEnabled &&
       debriefSyncDriverId === debriefSession.identity,
   );
@@ -540,12 +567,36 @@ export default function Page() {
   isSyncDriverRef.current = isSyncDriver;
 
   const isSyncedFollower = Boolean(
-    debriefSession && debriefSyncEnabled && !isSyncDriver,
+    debriefSession?.kind !== "plan" &&
+      debriefSession &&
+      debriefSyncEnabled &&
+      !isSyncDriver,
   );
   const isSyncedFollowerRef = useRef(isSyncedFollower);
   isSyncedFollowerRef.current = isSyncedFollower;
 
   const syncSenderRef = useRef<DebriefSyncSender | null>(null);
+  const planSenderRef = useRef<PlanSyncSender | null>(null);
+  const planRoomHasStateRef = useRef(false);
+  const planRosterRef = useRef<{ identity: string; isHost: boolean }[]>([]);
+  const planSyncRevRef = useRef(0);
+  const planLateJoinTimerRef = useRef<number | null>(null);
+  const rotationBroadcastTimerRef = useRef<number | null>(null);
+  const lastRotationBroadcastRef = useRef(0);
+  const pendingRotationMarkerRef = useRef<PlacedMarker | null>(null);
+
+  type PersonalCanvasBackup = {
+    markers: PlacedMarker[];
+    lines: PlacedLine[];
+    importedMarkers: PlacedMarker[];
+    importedPolygons: ImportedPolygon[];
+    mapKey: string;
+    hubCtx: HubContext | null;
+    savedCode: string | null;
+  };
+  const suppressLocalStorageRef = useRef(false);
+  const savedPersonalCanvasRef = useRef<PersonalCanvasBackup | null>(null);
+
   const pendingSyncStateRef = useRef<DebriefSyncState | null>(null);
   const pendingSyncCameraRef = useRef<DebriefCameraState | null>(null);
   const hostDropTimerRef = useRef<number | null>(null);
@@ -569,88 +620,83 @@ export default function Page() {
     }, 3200);
   }, []);
 
-  const buildDebriefUrl = useCallback(() => {
+  const buildVoiceUrl = useCallback((session: DebriefSession) => {
+    if (session.kind === "plan") {
+      return `${window.location.origin}/plan/${session.code}`;
+    }
     return `${window.location.origin}/debrief`;
   }, []);
 
-  const setDebriefPath = useCallback((active: boolean) => {
+  const setVoicePath = useCallback((session: DebriefSession | null) => {
     const url = new URL(window.location.href);
     url.searchParams.delete("debrief");
-    if (active) {
-      if (url.pathname !== "/debrief") {
-        url.pathname = "/debrief";
+    url.searchParams.delete("planroom");
+    if (session) {
+      const targetPath =
+        session.kind === "plan" ? `/plan/${session.code}` : "/debrief";
+      if (url.pathname !== targetPath) {
+        url.pathname = targetPath;
         window.history.replaceState(null, "", url.toString());
       }
-    } else if (url.pathname === "/debrief") {
+    } else if (
+      url.pathname === "/debrief" ||
+      /^\/plan\/[A-Za-z0-9]{4,12}\/?$/i.test(url.pathname)
+    ) {
       url.pathname = "/";
       window.history.replaceState(null, "", url.toString());
     }
   }, []);
 
-  const copyDebriefLink = useCallback(() => {
-    const link = buildDebriefUrl();
-    navigator.clipboard?.writeText(link).catch(() => {});
-    showDebriefToast(t("debrief.toast.copied"));
-  }, [buildDebriefUrl, showDebriefToast, t]);
-
-  async function handleStartDebrief() {
-    setMenuOpen(false);
-    if (debriefSession) {
-      copyDebriefLink();
-      return;
-    }
-    if (!debriefViewer?.canHost) {
-      setDebriefJoinOpen(true);
-      return;
-    }
-    if (debriefBusy) return;
-    setDebriefBusy(true);
-    try {
-      const res = await joinDebriefRoom();
-      if (!res.session) {
-        showDebriefToast(t("debrief.toast.createFailed"));
-        return;
-      }
-      const session = res.session;
-      if (session.isHost && !session.hasOtherHost && mode === "replay") {
-        setDebriefSyncEnabled(true);
-        setDebriefSyncDriverId(session.identity);
-        debriefSyncDriverIdRef.current = session.identity;
-        setDebriefSyncHostName(debriefViewer.displayName ?? "Admin");
-      } else {
-        setDebriefSyncEnabled(false);
-        setDebriefSyncDriverId(null);
-        debriefSyncDriverIdRef.current = null;
-      }
-      setDebriefSession(session);
-      setDebriefPath(true);
-      copyDebriefLink();
-    } catch {
-      showDebriefToast(t("debrief.toast.createFailed"));
-    } finally {
-      setDebriefBusy(false);
-    }
-  }
-
-  function handleDebriefJoined(session: DebriefSession) {
-    setDebriefJoinOpen(false);
-    setDebriefPointer(null);
-    if (session.isHost && !session.hasOtherHost && mode === "replay") {
-      setDebriefSyncEnabled(true);
-      setDebriefSyncDriverId(session.identity);
-      debriefSyncDriverIdRef.current = session.identity;
-      setDebriefSyncHostName(debriefViewer?.displayName ?? "Admin");
-    } else {
-      setDebriefSyncEnabled(false);
-      setDebriefSyncDriverId(null);
-      debriefSyncDriverIdRef.current = null;
-    }
-    setDebriefSession(session);
-    setDebriefPath(true);
-  }
+  const copyVoiceLink = useCallback(
+    (sessionOverride?: DebriefSession) => {
+      const s = sessionOverride ?? debriefSessionRef.current;
+      if (!s) return;
+      const link = buildVoiceUrl(s);
+      navigator.clipboard?.writeText(link).catch(() => {});
+      showDebriefToast(
+        t(s.kind === "plan" ? "planRoom.toast.copied" : "debrief.toast.copied"),
+      );
+    },
+    [buildVoiceUrl, showDebriefToast, t],
+  );
 
   const handleDebriefLeave = useCallback(
     (reasonMessage?: string) => {
+      const leaving = debriefSessionRef.current;
+      if (
+        leaving?.kind === "plan" &&
+        !leaving.isCreator &&
+        savedPersonalCanvasRef.current
+      ) {
+        const backup = savedPersonalCanvasRef.current;
+        savedPersonalCanvasRef.current = null;
+        setMarkers(backup.markers);
+        setLines(backup.lines);
+        setImportedMarkers(backup.importedMarkers);
+        setImportedPolygons(backup.importedPolygons);
+        setMapKey(backup.mapKey);
+        setHubCtx(backup.hubCtx);
+        setSavedCode(backup.savedCode);
+        setSelectedId(null);
+        setSelectedLineId(null);
+        setDraftPoints([]);
+        suppressLocalStorageRef.current = false;
+      }
+      if (planLateJoinTimerRef.current) {
+        window.clearTimeout(planLateJoinTimerRef.current);
+        planLateJoinTimerRef.current = null;
+      }
+      if (rotationBroadcastTimerRef.current) {
+        window.clearTimeout(rotationBroadcastTimerRef.current);
+        rotationBroadcastTimerRef.current = null;
+      }
+      pendingRotationMarkerRef.current = null;
+      planSenderRef.current = null;
+      planRoomHasStateRef.current = false;
+      planRosterRef.current = [];
+      planSyncRevRef.current = 0;
+      setPlanPointers({});
+
       setDebriefSession(null);
       setDebriefSyncEnabled(false);
       setDebriefSyncDriverId(null);
@@ -663,13 +709,156 @@ export default function Page() {
         window.clearTimeout(hostDropTimerRef.current);
         hostDropTimerRef.current = null;
       }
-      setDebriefPath(false);
+      setVoicePath(null);
       if (reasonMessage) {
         showDebriefToast(reasonMessage);
       }
     },
-    [setDebriefPath, showDebriefToast],
+    [setVoicePath, showDebriefToast],
   );
+
+  async function handleStartDebrief() {
+    setMenuOpen(false);
+    if (debriefSession?.kind === "debrief") {
+      copyVoiceLink(debriefSession);
+      return;
+    }
+    if (debriefSession?.kind === "plan") {
+      if (!confirm(t("debrief.confirm.switchFromPlan"))) return;
+      handleDebriefLeave();
+    }
+    if (!debriefViewer?.canHost) {
+      setVoiceJoinModal({ kind: "debrief" });
+      return;
+    }
+    if (debriefBusy) return;
+    setDebriefBusy(true);
+    try {
+      const res = await joinDebriefRoom();
+      if (!res.session) {
+        showDebriefToast(t("debrief.toast.createFailed"));
+        return;
+      }
+      const session: DebriefSession = { ...res.session, kind: "debrief" };
+      if (session.isHost && !session.hasOtherHost && mode === "replay") {
+        setDebriefSyncEnabled(true);
+        setDebriefSyncDriverId(session.identity);
+        debriefSyncDriverIdRef.current = session.identity;
+        setDebriefSyncHostName(debriefViewer.displayName ?? "Admin");
+      } else {
+        setDebriefSyncEnabled(false);
+        setDebriefSyncDriverId(null);
+        debriefSyncDriverIdRef.current = null;
+      }
+      setDebriefSession(session);
+      setVoicePath(session);
+      copyVoiceLink(session);
+    } catch {
+      showDebriefToast(t("debrief.toast.createFailed"));
+    } finally {
+      setDebriefBusy(false);
+    }
+  }
+
+  async function handleStartPlanRoom() {
+    setMenuOpen(false);
+    if (debriefSession?.kind === "plan") {
+      copyVoiceLink(debriefSession);
+      return;
+    }
+    if (debriefSession?.kind === "debrief") {
+      if (!confirm(t("planRoom.confirm.switchFromDebrief"))) return;
+      handleDebriefLeave();
+    }
+    if (!debriefViewer) {
+      setVoiceJoinModal({ kind: "plan", requireAuth: true });
+      return;
+    }
+    if (debriefBusy) return;
+    setDebriefBusy(true);
+    try {
+      const res = await createPlanRoom();
+      if (!res.session) {
+        showDebriefToast(t("planRoom.toast.createFailed"));
+        return;
+      }
+      const session: DebriefSession = {
+        ...res.session,
+        kind: "plan",
+        isCreator: true,
+      };
+      suppressLocalStorageRef.current = false;
+      savedPersonalCanvasRef.current = null;
+      planSyncRevRef.current = 1;
+      planRoomHasStateRef.current = true;
+      setPlanPointers({});
+      setDebriefSyncEnabled(false);
+      setDebriefSyncDriverId(null);
+      debriefSyncDriverIdRef.current = null;
+      setDebriefPointer(null);
+      setDebriefSession(session);
+      setVoicePath(session);
+      copyVoiceLink(session);
+    } catch {
+      showDebriefToast(t("planRoom.toast.createFailed"));
+    } finally {
+      setDebriefBusy(false);
+    }
+  }
+
+  function handleVoiceJoined(session: DebriefSession) {
+    setVoiceJoinModal(null);
+    setDebriefPointer(null);
+    setPlanPointers({});
+    if (session.kind === "plan") {
+      setDebriefSyncEnabled(false);
+      setDebriefSyncDriverId(null);
+      debriefSyncDriverIdRef.current = null;
+      if (!session.isCreator) {
+        savedPersonalCanvasRef.current = {
+          markers: markersRef.current,
+          lines: linesRef.current,
+          importedMarkers: importedMarkersRef.current,
+          importedPolygons: importedPolygonsRef.current,
+          mapKey: mapKeyRef.current,
+          hubCtx: hubCtxRef.current,
+          savedCode: savedCodeRef.current,
+        };
+        suppressLocalStorageRef.current = true;
+        planRoomHasStateRef.current = false;
+        planSyncRevRef.current = 0;
+        setSelectedId(null);
+        setSelectedLineId(null);
+        setDraftPoints([]);
+        setHubCtx(null);
+        setSavedCode(null);
+      } else {
+        suppressLocalStorageRef.current = false;
+        savedPersonalCanvasRef.current = null;
+        planRoomHasStateRef.current = true;
+        planSyncRevRef.current = 0;
+      }
+      setMode("plan");
+      setPlaybackPlaying(false);
+      setDebriefSession(session);
+      setVoicePath(session);
+      return;
+    }
+
+    const debriefSess: DebriefSession = { ...session, kind: "debrief" };
+    if (debriefSess.isHost && !debriefSess.hasOtherHost && mode === "replay") {
+      setDebriefSyncEnabled(true);
+      setDebriefSyncDriverId(debriefSess.identity);
+      debriefSyncDriverIdRef.current = debriefSess.identity;
+      setDebriefSyncHostName(debriefViewer?.displayName ?? "Admin");
+    } else {
+      setDebriefSyncEnabled(false);
+      setDebriefSyncDriverId(null);
+      debriefSyncDriverIdRef.current = null;
+    }
+    setDebriefSession(debriefSess);
+    setVoicePath(debriefSess);
+  }
 
   // Hydrate from localStorage once on mount.
   useEffect(() => {
@@ -716,9 +905,9 @@ export default function Page() {
     setHydrated(true);
   }, []);
 
-  // Persist on every change after hydration.
+  // Persist on every change after hydration (skipped for Plan Together joiners).
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || suppressLocalStorageRef.current) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(markers));
     } catch {
@@ -727,7 +916,7 @@ export default function Page() {
   }, [markers, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || suppressLocalStorageRef.current) return;
     try {
       localStorage.setItem(STORAGE_KEY_LINES, JSON.stringify(lines));
     } catch {
@@ -736,7 +925,7 @@ export default function Page() {
   }, [lines, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || suppressLocalStorageRef.current) return;
     try {
       localStorage.setItem(
         STORAGE_KEY_IMPORTED,
@@ -748,7 +937,7 @@ export default function Page() {
   }, [importedMarkers, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || suppressLocalStorageRef.current) return;
     try {
       localStorage.setItem(
         STORAGE_KEY_POLYGONS,
@@ -760,7 +949,7 @@ export default function Page() {
   }, [importedPolygons, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || suppressLocalStorageRef.current) return;
     try {
       localStorage.setItem(STORAGE_KEY_MAP, mapKey);
     } catch {
@@ -778,7 +967,7 @@ export default function Page() {
   }, [labelColor, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || suppressLocalStorageRef.current) return;
     try {
       if (hubCtx) localStorage.setItem(STORAGE_KEY_HUB, JSON.stringify(hubCtx));
       else localStorage.removeItem(STORAGE_KEY_HUB);
@@ -788,7 +977,7 @@ export default function Page() {
   }, [hubCtx, hydrated]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || suppressLocalStorageRef.current) return;
     try {
       if (savedCode) localStorage.setItem(STORAGE_KEY_SAVED_CODE, savedCode);
       else localStorage.removeItem(STORAGE_KEY_SAVED_CODE);
@@ -798,7 +987,7 @@ export default function Page() {
   }, [savedCode, hydrated]);
 
   // Keyboard shortcuts:
-  //   Q / W / E — switch to Marker / Line / Ruler tool
+  //   1 / 2 / 3 — switch to Marker / Line / Ruler tool
   //   Escape — cancel in-progress line draft or ruler
   //   Delete / Backspace — delete the currently selected marker or line
   useEffect(() => {
@@ -813,24 +1002,6 @@ export default function Page() {
         target?.isContentEditable;
       if (isEditable) return;
 
-      // Ctrl/Meta held alone: preemptively switch to the Line tool so
-      // markers and lines stop intercepting clicks. If the user releases
-      // Ctrl before clicking, onKeyUp reverts.
-      if (e.key === "Control" || e.key === "Meta") {
-        if (
-          !isSyncDriver &&
-          tool !== "line" &&
-          !selectedId &&
-          !selectedLineId &&
-          draftPoints.length === 0 &&
-          quickLineFromTool === null
-        ) {
-          setQuickLineFromTool(tool);
-          setTool("line");
-        }
-        return;
-      }
-
       const key = e.key.toLowerCase();
       // Plan-mode tool shortcuts. Numeric so they don't collide with letter
       // keys used elsewhere (and they read as a left-to-right tool order).
@@ -843,10 +1014,6 @@ export default function Page() {
         if (mode === "plan") switchTool("ruler");
       } else if (e.key === "Escape" && draftPoints.length > 0) {
         setDraftPoints([]);
-        if (quickLineFromTool !== null) {
-          setTool(quickLineFromTool);
-          setQuickLineFromTool(null);
-        }
       } else if (e.key === "Escape" && (rulerStart || rulerEnd)) {
         setRulerStart(null);
         setRulerEnd(null);
@@ -857,34 +1024,12 @@ export default function Page() {
         }
       }
     }
-    function onKeyUp(e: KeyboardEvent) {
-      // Ctrl released without a click → revert the preemptive tool switch.
-      // If a click already seeded the draft, keep Line mode until the draft
-      // resolves (commit / Escape / right-click).
-      if (e.key !== "Control" && e.key !== "Meta") return;
-      if (quickLineFromTool !== null && draftPoints.length === 0) {
-        setTool(quickLineFromTool);
-        setQuickLineFromTool(null);
-      }
-    }
-    function onBlur() {
-      // Window lost focus with Ctrl potentially still "held" — the keyup
-      // won't arrive. Revert if we're still in the preemptive-only phase.
-      if (quickLineFromTool !== null && draftPoints.length === 0) {
-        setTool(quickLineFromTool);
-        setQuickLineFromTool(null);
-      }
-    }
     window.addEventListener("keydown", onKey);
-    window.addEventListener("keyup", onKeyUp);
-    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("blur", onBlur);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftPoints.length, selectedId, selectedLineId, rulerStart, rulerEnd, tool, quickLineFromTool, mode, isSyncDriver]);
+  }, [draftPoints.length, selectedId, selectedLineId, rulerStart, rulerEnd, mode]);
 
   const selected = selectedId
     ? (markers.find((m) => m.id === selectedId) ?? null)
@@ -968,13 +1113,91 @@ export default function Page() {
     setTText(MARKER_DEFAULT_TEXT[nextIcon.quad] ?? "");
   }
 
-  function updateSelected(patch: Partial<PlacedMarker>) {
+  const buildPlanSnapshot = useCallback(
+    (
+      overrides?: Partial<Omit<PlanSyncSnapshot, "rev" | "hubMeta">> & {
+        hubMeta?: PlanSyncSnapshot["hubMeta"];
+      },
+    ): PlanSyncSnapshot => {
+      const ctx = hubCtxRef.current;
+      return {
+        rev: planSyncRevRef.current,
+        mapKey: overrides?.mapKey ?? mapKeyRef.current,
+        markers: overrides?.markers ?? markersRef.current,
+        lines: overrides?.lines ?? linesRef.current,
+        importedMarkers:
+          overrides?.importedMarkers ?? importedMarkersRef.current,
+        importedPolygons:
+          overrides?.importedPolygons ?? importedPolygonsRef.current,
+        hubMeta:
+          overrides && "hubMeta" in overrides
+            ? (overrides.hubMeta ?? null)
+            : ctx
+              ? {
+                  missionId: ctx.missionId,
+                  missionName: ctx.missionName,
+                  eventId: ctx.eventId,
+                }
+              : null,
+      };
+    },
+    [],
+  );
+
+  const broadcastPlanPacket = useCallback(
+    (packet: PlanSyncPacket, reliable = true) => {
+      if (debriefSessionRef.current?.kind !== "plan") return;
+      if (packet.type !== "plan-pointer" && packet.type !== "plan-request") {
+        planSyncRevRef.current += 1;
+        if (packet.type === "plan-replace" || packet.type === "plan-snapshot") {
+          packet.snapshot.rev = planSyncRevRef.current;
+        }
+      }
+      planSenderRef.current?.sendPacket(packet, reliable);
+    },
+    [],
+  );
+
+  function updateSelected(
+    patch: Partial<PlacedMarker>,
+    opts?: { throttle?: boolean },
+  ) {
     if (!selectedId) return;
+    const target = markersRef.current.find((m) => m.id === selectedId);
+    if (!target) return;
+    const updated = { ...target, ...patch } as PlacedMarker;
     setMarkers((ms) =>
       ms.map((m) =>
         m.id === selectedId ? ({ ...m, ...patch } as PlacedMarker) : m,
       ),
     );
+    if (debriefSessionRef.current?.kind === "plan") {
+      if (opts?.throttle) {
+        pendingRotationMarkerRef.current = updated;
+        const now = performance.now();
+        const elapsed = now - lastRotationBroadcastRef.current;
+        if (elapsed >= 60) {
+          if (rotationBroadcastTimerRef.current) {
+            window.clearTimeout(rotationBroadcastTimerRef.current);
+            rotationBroadcastTimerRef.current = null;
+          }
+          lastRotationBroadcastRef.current = now;
+          const m = pendingRotationMarkerRef.current;
+          pendingRotationMarkerRef.current = null;
+          if (m) broadcastPlanPacket({ type: "marker-upsert", marker: m });
+        } else if (!rotationBroadcastTimerRef.current) {
+          rotationBroadcastTimerRef.current = window.setTimeout(() => {
+            rotationBroadcastTimerRef.current = null;
+            lastRotationBroadcastRef.current = performance.now();
+            const m = pendingRotationMarkerRef.current;
+            pendingRotationMarkerRef.current = null;
+            if (m) broadcastPlanPacket({ type: "marker-upsert", marker: m });
+          }, 60 - elapsed);
+        }
+      } else {
+        broadcastPlanPacket({ type: "marker-upsert", marker: updated });
+      }
+    }
   }
 
   function setIcon(i: IconEntry) {
@@ -1042,12 +1265,13 @@ export default function Page() {
   }
   function setRotation(r: number) {
     const norm = ((Math.round(r) % 360) + 360) % 360;
-    if (selectedId) updateSelected({ rotation: norm });
+    if (selectedId) updateSelected({ rotation: norm }, { throttle: true });
     else setTRotation(norm);
     setSavedCode(null);
   }
 
   function handleMapClick(p: ClickPoint) {
+    if (ctrlHeldRef.current) return;
     // Ignore map clicks that are actually bubbled from a layer (marker/line).
     if (Date.now() - layerClickAtRef.current < 50) return;
     // Replay mode is read-only on the planning side — only the ruler tool gets
@@ -1117,6 +1341,7 @@ export default function Page() {
     setSelectedId(null);
     setSelectedLineId(null);
     setSavedCode(null);
+    broadcastPlanPacket({ type: "marker-upsert", marker: newMarker });
   }
 
   function handleMapContextMenu() {
@@ -1130,22 +1355,15 @@ export default function Page() {
     }
     if (tool === "line" && draftPoints.length > 0) {
       setDraftPoints([]);
-      if (quickLineFromTool !== null) {
-        setTool(quickLineFromTool);
-        setQuickLineFromTool(null);
-      }
     }
   }
 
   function handleMapDoubleClick() {
+    if (ctrlHeldRef.current) return;
     // Double-click commits the current draft line if it has >= 2 points.
     if (tool !== "line") return;
     if (draftPoints.length < 2) {
       setDraftPoints([]);
-      if (quickLineFromTool !== null) {
-        setTool(quickLineFromTool);
-        setQuickLineFromTool(null);
-      }
       return;
     }
     const newLine: PlacedLine = {
@@ -1157,20 +1375,41 @@ export default function Page() {
     setLines((ls) => [...ls, newLine]);
     setDraftPoints([]);
     setSavedCode(null);
-    if (quickLineFromTool !== null) {
-      setTool(quickLineFromTool);
-      setQuickLineFromTool(null);
-    }
+    broadcastPlanPacket({ type: "line-upsert", line: newLine });
   }
 
   function handleMapMouseMove(p: ClickPoint) {
     lastMapPointRef.current = p;
-    if (isSyncDriver && ctrlHeldRef.current) {
-      setDebriefPointer(p);
+    if (ctrlHeldRef.current) {
       const now = performance.now();
-      if (now - lastPointerSendRef.current >= 40) {
-        lastPointerSendRef.current = now;
-        syncSenderRef.current?.sendPointer(p, false);
+      if (isSyncDriverRef.current) {
+        setDebriefPointer(p);
+        if (now - lastPointerSendRef.current >= 40) {
+          lastPointerSendRef.current = now;
+          syncSenderRef.current?.sendPointer(p, false);
+        }
+      } else if (debriefSessionRef.current?.kind === "plan" && mode === "plan") {
+        const selfId = debriefSessionRef.current.identity;
+        const selfName =
+          debriefViewerRef.current?.displayName ??
+          (debriefSessionRef.current.isCreator ? "Host" : "You");
+        setPlanPointers((prev) => ({
+          ...prev,
+          [selfId]: {
+            id: selfId,
+            name: selfName,
+            color: participantColor(selfId),
+            worldX: p.worldX,
+            worldY: p.worldY,
+          },
+        }));
+        if (now - lastPointerSendRef.current >= 40) {
+          lastPointerSendRef.current = now;
+          planSenderRef.current?.sendPacket(
+            { type: "plan-pointer", pointer: { worldX: p.worldX, worldY: p.worldY } },
+            false,
+          );
+        }
       }
     }
     const needsCursor =
@@ -1184,6 +1423,7 @@ export default function Page() {
   }
 
   function handleMarkerClick(id: string) {
+    if (ctrlHeldRef.current) return;
     layerClickAtRef.current = Date.now();
     setSelectedId((prev) => (prev === id ? null : id));
     setSelectedLineId(null);
@@ -1191,6 +1431,7 @@ export default function Page() {
   }
 
   function handleMarkerDrag(id: string, p: ClickPoint) {
+    const target = markersRef.current.find((m) => m.id === id);
     setMarkers((ms) =>
       ms.map((m) =>
         m.id === id ? { ...m, worldX: p.worldX, worldY: p.worldY } : m,
@@ -1199,9 +1440,16 @@ export default function Page() {
     setSelectedId(id);
     setSelectedLineId(null);
     setSavedCode(null);
+    if (target) {
+      broadcastPlanPacket({
+        type: "marker-upsert",
+        marker: { ...target, worldX: p.worldX, worldY: p.worldY },
+      });
+    }
   }
 
   function handleLineClick(id: string) {
+    if (ctrlHeldRef.current) return;
     layerClickAtRef.current = Date.now();
     setSelectedLineId((prev) => (prev === id ? null : id));
     setSelectedId(null);
@@ -1226,26 +1474,38 @@ export default function Page() {
     setSelectedId(id);
     setSelectedLineId(null);
     setSavedCode(null);
+    broadcastPlanPacket({ type: "marker-upsert", marker: newMarker });
   }
 
   function deleteSelected() {
     if (selectedLineId) {
-      setLines((ls) => ls.filter((l) => l.id !== selectedLineId));
+      const deletedId = selectedLineId;
+      setLines((ls) => ls.filter((l) => l.id !== deletedId));
       setSelectedLineId(null);
       setSavedCode(null);
+      broadcastPlanPacket({ type: "line-delete", id: deletedId });
       return;
     }
     if (!selectedId) return;
-    setMarkers((ms) => ms.filter((m) => m.id !== selectedId));
+    const deletedId = selectedId;
+    setMarkers((ms) => ms.filter((m) => m.id !== deletedId));
     setSelectedId(null);
     setSavedCode(null);
+    broadcastPlanPacket({ type: "marker-delete", id: deletedId });
   }
 
   function updateSelectedLine(patch: Partial<PlacedLine>) {
     if (!selectedLineId) return;
+    const target = linesRef.current.find((l) => l.id === selectedLineId);
     setLines((ls) =>
       ls.map((l) => (l.id === selectedLineId ? { ...l, ...patch } : l)),
     );
+    if (target) {
+      broadcastPlanPacket({
+        type: "line-upsert",
+        line: { ...target, ...patch },
+      });
+    }
   }
 
   function setLineColor(c: ColorEntry) {
@@ -1269,8 +1529,21 @@ export default function Page() {
     setCursor(null);
     setRulerStart(null);
     setRulerEnd(null);
-    setQuickLineFromTool(null);
     setMobileSheetHidden(false);
+  }
+
+  function handlePickPlanMap(nextKey: string) {
+    if (nextKey === mapKeyRef.current) return;
+    setMapKey(nextKey);
+    setSelectedId(null);
+    setSelectedLineId(null);
+    setDraftPoints([]);
+    setSavedCode(null);
+    broadcastPlanPacket({
+      type: "plan-replace",
+      snapshot: buildPlanSnapshot({ mapKey: nextKey }),
+      reason: "map",
+    });
   }
 
   function clearAll() {
@@ -1321,13 +1594,25 @@ export default function Page() {
     setSelectedLineId(null);
     setDraftPoints([]);
     setSavedCode(null);
+    broadcastPlanPacket({
+      type: "plan-replace",
+      snapshot: buildPlanSnapshot({
+        markers: [],
+        lines: [],
+        importedMarkers: [],
+        importedPolygons: [],
+      }),
+      reason: "clear",
+    });
   }
 
   function handleImport(result: ImportResult, importMapKey: string) {
     // Switch maps first if the commander picked a different one. Also clear
     // any current selection/draft that belongs to the outgoing map.
-    if (importMapKey && importMapKey !== mapKey) {
-      setMapKey(findMap(importMapKey).key);
+    let nextMapKey = mapKeyRef.current;
+    if (importMapKey && importMapKey !== mapKeyRef.current) {
+      nextMapKey = findMap(importMapKey).key;
+      setMapKey(nextMapKey);
       setSelectedId(null);
       setSelectedLineId(null);
       setDraftPoints([]);
@@ -1336,9 +1621,18 @@ export default function Page() {
     setImportedMarkers(result.markers);
     setImportedPolygons(result.polygons);
     setSavedCode(null);
+    broadcastPlanPacket({
+      type: "plan-replace",
+      snapshot: buildPlanSnapshot({
+        mapKey: nextMapKey,
+        importedMarkers: result.markers,
+        importedPolygons: result.polygons,
+      }),
+      reason: "import",
+    });
   }
 
-  function handleLoadPlan(plan: LoadedPlan) {
+  function handleLoadPlan(plan: LoadedPlan, opts?: { broadcast?: boolean }) {
     // Replace placed markers + lines with the loaded plan. Imported .layer
     // content (initial markers, polygons) is a separate channel and stays put.
     const { markers: newMarkers, lines: newLines } = placedFromPlan(plan);
@@ -1349,6 +1643,13 @@ export default function Page() {
     setDraftPoints([]);
     setSavedCode(plan.code);
     setSaveError(null);
+    if (opts?.broadcast !== false) {
+      broadcastPlanPacket({
+        type: "plan-replace",
+        snapshot: buildPlanSnapshot({ markers: newMarkers, lines: newLines }),
+        reason: "load",
+      });
+    }
   }
 
   function placedFromPlan(plan: LoadedPlan): { markers: PlacedMarker[]; lines: PlacedLine[] } {
@@ -1385,6 +1686,18 @@ export default function Page() {
     }));
     return { markers: newMarkers, lines: newLines };
   }
+
+  const activePointers: MapPointer[] = useMemo(() => {
+    if (mode === "replay") {
+      return debriefPointer
+        ? [{ id: "host", worldX: debriefPointer.worldX, worldY: debriefPointer.worldY }]
+        : [];
+    }
+    if (debriefSession?.kind === "plan") {
+      return Object.values(planPointers);
+    }
+    return [];
+  }, [mode, debriefPointer, debriefSession?.kind, planPointers]);
 
   async function save() {
     setSaving(true);
@@ -2212,6 +2525,178 @@ export default function Page() {
     [],
   );
 
+  // ===== Plan Together: collaborative plan sync & Ctrl-pointers =====
+  const isSnapshotResponder = useCallback((requesterId: string): boolean => {
+    const selfId = debriefSessionRef.current?.identity;
+    if (!selfId) return false;
+    const candidates = planRosterRef.current.filter(
+      (p) => p.identity !== requesterId,
+    );
+    if (candidates.length === 0) return false;
+    const hosts = candidates
+      .filter((p) => p.isHost)
+      .sort((a, b) => a.identity.localeCompare(b.identity));
+    const pool =
+      hosts.length > 0
+        ? hosts
+        : [...candidates].sort((a, b) => a.identity.localeCompare(b.identity));
+    return pool[0]?.identity === selfId;
+  }, []);
+
+  const applyPlanSnapshot = useCallback(
+    (snapshot: PlanSyncSnapshot, preserveCreatorKey: boolean) => {
+      planSyncRevRef.current = Math.max(planSyncRevRef.current, snapshot.rev);
+      planRoomHasStateRef.current = true;
+      if (planLateJoinTimerRef.current) {
+        window.clearTimeout(planLateJoinTimerRef.current);
+        planLateJoinTimerRef.current = null;
+      }
+      const nextMapKey = findMap(snapshot.mapKey).key;
+      setMapKey(nextMapKey);
+      setMarkers(normalizeStored(snapshot.markers));
+      setLines(normalizeStoredLines(snapshot.lines));
+      setImportedMarkers(normalizeStored(snapshot.importedMarkers));
+      setImportedPolygons(
+        Array.isArray(snapshot.importedPolygons) ? snapshot.importedPolygons : [],
+      );
+      setSelectedId(null);
+      setSelectedLineId(null);
+      setDraftPoints([]);
+      setSavedCode(null);
+      if (!preserveCreatorKey) {
+        setHubCtx(
+          snapshot.hubMeta
+            ? {
+                missionId: snapshot.hubMeta.missionId,
+                missionName: snapshot.hubMeta.missionName,
+                eventId: snapshot.hubMeta.eventId,
+                key: null,
+              }
+            : null,
+        );
+      }
+    },
+    [],
+  );
+
+  const handleReceivePlanPacket = useCallback(
+    (packet: PlanSyncPacket, senderIdentity: string, senderName: string) => {
+      const session = debriefSessionRef.current;
+      if (!session || session.kind !== "plan") return;
+      if (packet.type === "plan-request") {
+        if (planRoomHasStateRef.current && isSnapshotResponder(senderIdentity)) {
+          planSenderRef.current?.sendPacket(
+            { type: "plan-snapshot", snapshot: buildPlanSnapshot() },
+            true,
+            [senderIdentity],
+          );
+        }
+        return;
+      }
+      if (senderIdentity === session.identity) return;
+      if (packet.type === "plan-snapshot") {
+        if (
+          !planRoomHasStateRef.current ||
+          packet.snapshot.rev > planSyncRevRef.current
+        ) {
+          applyPlanSnapshot(packet.snapshot, Boolean(session.isCreator));
+        }
+        return;
+      }
+      if (packet.type === "plan-replace") {
+        applyPlanSnapshot(packet.snapshot, Boolean(session.isCreator));
+        const reasonKey: Record<PlanReplaceReason, string> = {
+          map: "planRoom.toast.mapChanged",
+          import: "planRoom.toast.layerImported",
+          load: "planRoom.toast.planLoaded",
+          clear: "planRoom.toast.cleared",
+        };
+        showDebriefToast(t(reasonKey[packet.reason], { user: senderName }));
+        return;
+      }
+      if (packet.type === "marker-upsert") {
+        planSyncRevRef.current += 1;
+        const incoming = normalizeStored([packet.marker])[0];
+        if (!incoming) return;
+        setMarkers((ms) => {
+          const idx = ms.findIndex((m) => m.id === incoming.id);
+          if (idx === -1) return [...ms, incoming];
+          const next = [...ms];
+          next[idx] = incoming;
+          return next;
+        });
+        setSavedCode(null);
+        return;
+      }
+      if (packet.type === "marker-delete") {
+        planSyncRevRef.current += 1;
+        setMarkers((ms) => ms.filter((m) => m.id !== packet.id));
+        setSelectedId((cur) => (cur === packet.id ? null : cur));
+        setSavedCode(null);
+        return;
+      }
+      if (packet.type === "line-upsert") {
+        planSyncRevRef.current += 1;
+        const incoming = normalizeStoredLines([packet.line])[0];
+        if (!incoming) return;
+        setLines((ls) => {
+          const idx = ls.findIndex((l) => l.id === incoming.id);
+          if (idx === -1) return [...ls, incoming];
+          const next = [...ls];
+          next[idx] = incoming;
+          return next;
+        });
+        setSavedCode(null);
+        return;
+      }
+      if (packet.type === "line-delete") {
+        planSyncRevRef.current += 1;
+        setLines((ls) => ls.filter((l) => l.id !== packet.id));
+        setSelectedLineId((cur) => (cur === packet.id ? null : cur));
+        setSavedCode(null);
+        return;
+      }
+      if (packet.type === "plan-pointer") {
+        const ptr = packet.pointer;
+        setPlanPointers((prev) => {
+          if (!ptr) {
+            if (!(senderIdentity in prev)) return prev;
+            const next = { ...prev };
+            delete next[senderIdentity];
+            return next;
+          }
+          return {
+            ...prev,
+            [senderIdentity]: {
+              id: senderIdentity,
+              name: senderName,
+              color: participantColor(senderIdentity),
+              worldX: ptr.worldX,
+              worldY: ptr.worldY,
+            },
+          };
+        });
+      }
+    },
+    [applyPlanSnapshot, buildPlanSnapshot, isSnapshotResponder, showDebriefToast, t],
+  );
+
+  const handleRemoteParticipantLeft = useCallback((identity: string) => {
+    setPlanPointers((prev) => {
+      if (!(identity in prev)) return prev;
+      const next = { ...prev };
+      delete next[identity];
+      return next;
+    });
+  }, []);
+
+  const handleParticipantsRosterChange = useCallback(
+    (roster: { identity: string; isHost: boolean }[]) => {
+      planRosterRef.current = roster;
+    },
+    [],
+  );
+
   // Broadcast discrete state changes from host whenever sync is active.
   useEffect(() => {
     if (!isSyncDriver || mode !== "replay") return;
@@ -2240,21 +2725,56 @@ export default function Page() {
     return () => window.clearInterval(id);
   }, [isSyncDriver, playbackPlaying]);
 
-  // Track Ctrl key for live host map pointer.
+  // Track Ctrl key for live map pointer (Debrief host or any Plan Together participant).
+  const canCtrlPoint =
+    isSyncDriver || (debriefSession?.kind === "plan" && mode === "plan");
   useEffect(() => {
-    if (!isSyncDriver) {
+    if (!canCtrlPoint) {
       ctrlHeldRef.current = false;
       setCtrlPointerActive(false);
       setDebriefPointer(null);
+      setPlanPointers({});
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
       if (e.key === "Control" && !ctrlHeldRef.current) {
         ctrlHeldRef.current = true;
         setCtrlPointerActive(true);
-        if (lastMapPointRef.current) {
-          setDebriefPointer(lastMapPointRef.current);
-          syncSenderRef.current?.sendPointer(lastMapPointRef.current, false);
+        const pt = lastMapPointRef.current;
+        if (pt) {
+          if (isSyncDriverRef.current) {
+            setDebriefPointer(pt);
+            syncSenderRef.current?.sendPointer(pt, false);
+          } else if (debriefSessionRef.current?.kind === "plan") {
+            const selfId = debriefSessionRef.current.identity;
+            const selfName =
+              debriefViewerRef.current?.displayName ??
+              (debriefSessionRef.current.isCreator ? "Host" : "You");
+            setPlanPointers((prev) => ({
+              ...prev,
+              [selfId]: {
+                id: selfId,
+                name: selfName,
+                color: participantColor(selfId),
+                worldX: pt.worldX,
+                worldY: pt.worldY,
+              },
+            }));
+            planSenderRef.current?.sendPacket(
+              { type: "plan-pointer", pointer: { worldX: pt.worldX, worldY: pt.worldY } },
+              false,
+            );
+          }
         }
       }
     };
@@ -2262,8 +2782,22 @@ export default function Page() {
       if (!ctrlHeldRef.current) return;
       ctrlHeldRef.current = false;
       setCtrlPointerActive(false);
-      setDebriefPointer(null);
-      syncSenderRef.current?.sendPointer(null, true);
+      if (isSyncDriverRef.current) {
+        setDebriefPointer(null);
+        syncSenderRef.current?.sendPointer(null, true);
+      } else if (debriefSessionRef.current?.kind === "plan") {
+        const selfId = debriefSessionRef.current.identity;
+        setPlanPointers((prev) => {
+          if (!(selfId in prev)) return prev;
+          const next = { ...prev };
+          delete next[selfId];
+          return next;
+        });
+        planSenderRef.current?.sendPacket(
+          { type: "plan-pointer", pointer: null },
+          true,
+        );
+      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === "Control") clearPointer();
@@ -2276,7 +2810,7 @@ export default function Page() {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", clearPointer);
     };
-  }, [isSyncDriver]);
+  }, [canCtrlPoint]);
 
   // Apply any deferred camera sync after returning from 3D to 2D.
   useEffect(() => {
@@ -2289,7 +2823,7 @@ export default function Page() {
     }
   }, [view3D]);
 
-  // Fetch debrief capability & shared TS Hub login status, plus auto-open /debrief.
+  // Fetch debrief/plan-room capability & shared TS Hub login status, plus auto-open /debrief or /plan/<CODE>.
   useEffect(() => {
     let cancelled = false;
     fetchDebriefMe().then((res) => {
@@ -2303,7 +2837,35 @@ export default function Page() {
         .get("debrief")
         ?.trim()
         .toUpperCase();
-      if (process.env.NODE_ENV !== "production" && mockParam === "MOCK") {
+      const planMockParam = searchParams
+        .get("planroom")
+        ?.trim()
+        .toUpperCase();
+      const planPathMatch = window.location.pathname.match(
+        /^\/plan\/([A-Za-z0-9]{4,12})\/?$/i,
+      );
+      if (process.env.NODE_ENV !== "production" && planMockParam === "MOCK") {
+        const isGuestMock = searchParams.get("role") === "guest";
+        if (isGuestMock) {
+          suppressLocalStorageRef.current = true;
+          planRoomHasStateRef.current = false;
+          planSyncRevRef.current = 0;
+        } else {
+          planRoomHasStateRef.current = true;
+          planSyncRevRef.current = 1;
+        }
+        setDebriefSession({
+          kind: "plan",
+          code: "MOCK01",
+          url: "mock://local",
+          token: "mock",
+          identity: isGuestMock ? "guest:dev-mock" : "discord:dev-admin",
+          isHost: !isGuestMock,
+          isCreator: !isGuestMock,
+          hardMuted: false,
+          mock: true,
+        });
+      } else if (process.env.NODE_ENV !== "production" && mockParam === "MOCK") {
         const isGuestMock = searchParams.get("role") === "guest";
         if (isGuestMock && searchParams.get("sync") === "1") {
           setDebriefSyncEnabled(true);
@@ -2316,6 +2878,7 @@ export default function Page() {
           debriefSyncDriverIdRef.current = "discord:dev-admin";
         }
         setDebriefSession({
+          kind: "debrief",
           code: "MAIN",
           url: "mock://local",
           token: "mock",
@@ -2324,8 +2887,14 @@ export default function Page() {
           hardMuted: false,
           mock: true,
         });
+      } else if (planPathMatch) {
+        switchMode("plan");
+        setVoiceJoinModal({
+          kind: "plan",
+          code: planPathMatch[1].toUpperCase(),
+        });
       } else if (window.location.pathname === "/debrief") {
-        setDebriefJoinOpen(true);
+        setVoiceJoinModal({ kind: "debrief" });
         if (
           !searchParams.has("replay") &&
           !searchParams.has("plan") &&
@@ -3409,8 +3978,8 @@ export default function Page() {
                     ? "container"
                     : "off"
           }
-          linesInteractive={mode !== "replay" && tool !== "line" && tool !== "ruler"}
-          markersInteractive={mode !== "replay" && tool === "marker"}
+          linesInteractive={mode !== "replay" && tool !== "line" && tool !== "ruler" && !ctrlPointerActive}
+          markersInteractive={mode !== "replay" && tool === "marker" && !ctrlPointerActive}
           onMapClick={handleMapClick}
           onMapDoubleClick={handleMapDoubleClick}
           onMapMouseMove={handleMapMouseMove}
@@ -3436,7 +4005,7 @@ export default function Page() {
           rightOffset={!!debriefSession}
           interactionLocked={isSyncedFollower}
           onCameraChange={handleMapCameraChange}
-          debriefPointer={debriefPointer}
+          pointers={activePointers}
         />}
         </div>
         {view3D && (
@@ -3463,8 +4032,8 @@ export default function Page() {
                       ? "container"
                       : "off"
             }
-            linesInteractive={mode !== "replay" && tool !== "line" && tool !== "ruler"}
-            markersInteractive={mode !== "replay" && tool === "marker"}
+            linesInteractive={mode !== "replay" && tool !== "line" && tool !== "ruler" && !ctrlPointerActive}
+            markersInteractive={mode !== "replay" && tool === "marker" && !ctrlPointerActive}
             onMapClick={handleMapClick}
             onMapDoubleClick={handleMapDoubleClick}
             onMapMouseMove={handleMapMouseMove}
@@ -3493,7 +4062,7 @@ export default function Page() {
             rightOffset={!!debriefSession}
             interactionLocked={isSyncedFollower}
             onCameraChange={handleMapCameraChange}
-            debriefPointer={debriefPointer}
+            pointers={activePointers}
           />
         )}
 
@@ -3621,11 +4190,8 @@ export default function Page() {
                       // Selecting the auto-detected map clears the override
                       // (back to auto).
                       setReplayMapOverride(k === replayAutoMapKey ? null : k);
-                    } else if (k !== mapKey) {
-                      setMapKey(k);
-                      setSelectedId(null);
-                      setSelectedLineId(null);
-                      setDraftPoints([]);
+                    } else {
+                      handlePickPlanMap(k);
                     }
                   }}
                   onPickMode={(m) => {
@@ -3642,9 +4208,24 @@ export default function Page() {
                   currentMapKey={mode === "replay" ? effectiveMapConfig.key : mapKey}
                   currentMode={mode}
                   isReplayMode={mode === "replay"}
-                  showDebrief={debriefConfigured}
-                  debriefActive={!!debriefSession}
-                  onDebrief={handleStartDebrief}
+                  showVoiceAction={debriefConfigured}
+                  voiceActive={
+                    mode === "replay"
+                      ? debriefSession?.kind === "debrief"
+                      : debriefSession?.kind === "plan"
+                  }
+                  voiceLabel={
+                    mode === "replay"
+                      ? debriefSession?.kind === "debrief"
+                        ? t("menu.debriefCopy")
+                        : t("menu.debrief")
+                      : debriefSession?.kind === "plan"
+                        ? t("menu.planTogetherCopy")
+                        : t("menu.planTogether")
+                  }
+                  onVoiceAction={
+                    mode === "replay" ? handleStartDebrief : handleStartPlanRoom
+                  }
                 />
               )}
             </div>
@@ -3948,12 +4529,20 @@ export default function Page() {
 
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
 
-      {debriefJoinOpen && !debriefSession && (
+      {voiceJoinModal && !debriefSession && (
         <DebriefJoinModal
-          onJoined={handleDebriefJoined}
+          roomKind={voiceJoinModal.kind}
+          roomCode={
+            voiceJoinModal.kind === "plan" ? voiceJoinModal.code : undefined
+          }
+          requireAuthToCreate={
+            voiceJoinModal.kind === "plan" &&
+            Boolean(voiceJoinModal.requireAuth)
+          }
+          onJoined={handleVoiceJoined}
           onClose={() => {
-            setDebriefJoinOpen(false);
-            setDebriefPath(false);
+            setVoiceJoinModal(null);
+            setVoicePath(null);
           }}
         />
       )}
@@ -3961,7 +4550,7 @@ export default function Page() {
       {debriefSession && (
         <DebriefPanel
           session={debriefSession}
-          onCopyLink={copyDebriefLink}
+          onCopyLink={() => copyVoiceLink()}
           onLeave={handleDebriefLeave}
           onSyncSenderReady={(sender) => {
             syncSenderRef.current = sender;
@@ -3971,6 +4560,31 @@ export default function Page() {
           }}
           onReceiveSyncPacket={handleReceiveSyncPacket}
           onPresentHostsChange={handlePresentHostsChange}
+          onPlanSenderReady={(sender) => {
+            planSenderRef.current = sender;
+            if (planLateJoinTimerRef.current) {
+              window.clearTimeout(planLateJoinTimerRef.current);
+              planLateJoinTimerRef.current = null;
+            }
+            if (
+              sender &&
+              debriefSessionRef.current?.kind === "plan" &&
+              !planRoomHasStateRef.current
+            ) {
+              planLateJoinTimerRef.current = window.setTimeout(() => {
+                planLateJoinTimerRef.current = null;
+                if (
+                  debriefSessionRef.current?.kind === "plan" &&
+                  !planRoomHasStateRef.current
+                ) {
+                  planSenderRef.current?.requestSync();
+                }
+              }, 2500);
+            }
+          }}
+          onReceivePlanPacket={handleReceivePlanPacket}
+          onRemoteParticipantLeft={handleRemoteParticipantLeft}
+          onParticipantsRosterChange={handleParticipantsRosterChange}
         />
       )}
 
@@ -3989,12 +4603,7 @@ export default function Page() {
           selectedKey={mapKey}
           onPick={(k) => {
             setMenuPicker(null);
-            if (k !== mapKey) {
-              setMapKey(k);
-              setSelectedId(null);
-              setSelectedLineId(null);
-              setDraftPoints([]);
-            }
+            handlePickPlanMap(k);
           }}
           onClose={() => setMenuPicker(null)}
         />
@@ -4746,9 +5355,10 @@ function MenuDropdown({
   currentMapKey,
   currentMode,
   isReplayMode,
-  showDebrief = false,
-  debriefActive = false,
-  onDebrief,
+  showVoiceAction = false,
+  voiceActive = false,
+  voiceLabel = "",
+  onVoiceAction,
 }: {
   onClose: () => void;
   onClearAll: () => void;
@@ -4774,9 +5384,10 @@ function MenuDropdown({
   /** When true, hide plan-mode-only menu items (Import, Import-from-code,
    *  Clear all). The replay viewer doesn't need them. */
   isReplayMode: boolean;
-  showDebrief?: boolean;
-  debriefActive?: boolean;
-  onDebrief?: () => void;
+  showVoiceAction?: boolean;
+  voiceActive?: boolean;
+  voiceLabel?: string;
+  onVoiceAction?: () => void;
 }) {
   const { t, locale, setLocale } = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -4969,22 +5580,20 @@ function MenuDropdown({
           </button>
         </>
       )}
-      {showDebrief && onDebrief && (
+      {showVoiceAction && onVoiceAction && (
         <>
           <div className="my-1 h-px bg-[#2e3439]" />
           <button
             type="button"
-            onClick={onDebrief}
+            onClick={onVoiceAction}
             className="w-full text-left px-3 py-2 text-[14px] leading-[20px] text-white hover:bg-[#2e3439] transition-colors flex items-center gap-2"
           >
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
-                debriefActive ? "bg-[#4ade80]" : "bg-[#f4db50]"
+                voiceActive ? "bg-[#4ade80]" : "bg-[#f4db50]"
               }`}
             />
-            <span>
-              {debriefActive ? t("menu.debriefCopy") : t("menu.debrief")}
-            </span>
+            <span>{voiceLabel}</span>
           </button>
         </>
       )}

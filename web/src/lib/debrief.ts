@@ -22,11 +22,13 @@ export interface DebriefRoomInfo {
 }
 
 export interface DebriefSession {
+  kind?: "debrief" | "plan";
   code: string;
   url: string;
   token: string;
   identity: string;
   isHost: boolean;
+  isCreator?: boolean;
   hardMuted: boolean;
   hasOtherHost?: boolean;
   mock?: boolean;

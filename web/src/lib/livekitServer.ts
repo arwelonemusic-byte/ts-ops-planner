@@ -2,9 +2,21 @@ import { AccessToken, RoomServiceClient } from "livekit-server-sdk";
 
 export const DEBRIEF_ROOM_CODE = "MAIN";
 export const DEBRIEF_ROOM_NAME = "debrief-main";
+export const PLAN_ROOM_PREFIX = "plan-";
+
+export function planRoomName(code: string): string {
+  return `${PLAN_ROOM_PREFIX}${code}`;
+}
+
+export function normalizePlanRoomCode(raw: string): string | null {
+  const code = raw.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4,12}$/.test(code)) return null;
+  return code;
+}
 
 export interface DebriefRoomMeta {
   createdAt: number;
+  creatorId?: string;
   kickedIds: string[];
   mutedIds: string[];
 }
@@ -54,6 +66,8 @@ export function parseRoomMeta(raw: string | undefined): DebriefRoomMeta {
     const parsed = JSON.parse(raw) as Partial<DebriefRoomMeta>;
     return {
       createdAt: Number(parsed.createdAt ?? 0),
+      creatorId:
+        typeof parsed.creatorId === "string" ? parsed.creatorId : undefined,
       kickedIds: Array.isArray(parsed.kickedIds)
         ? parsed.kickedIds.map(String)
         : [],
