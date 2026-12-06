@@ -53,6 +53,12 @@ class Heightmap:
         if raw.size != self.w * self.h:
             raise SystemExit(f"{bin_path}: {raw.size} samples, expected {self.w * self.h}")
         self.hm = (raw.astype(np.float32) * float(meta["heightScale"]) + float(meta["minElevationM"])).reshape(self.h, self.w)
+        # Terrain extent in metres (the last vertex sits ON the edge).
+        self.extent_x = (self.w - 1) * self.cs
+        self.extent_z = (self.h - 1) * self.cs
+
+    def contains(self, x: float, z: float) -> bool:
+        return 0.0 <= x <= self.extent_x and 0.0 <= z <= self.extent_z
 
     def sample(self, xs: np.ndarray, zs: np.ndarray) -> np.ndarray:
         """Bilinear elevation at world (x, z) arrays of equal shape."""
@@ -86,6 +92,10 @@ def main() -> None:
     ap.add_argument("--heightmap", type=Path, help="ortho mode: Builder heightmap .bin (its .json beside it)")
     ap.add_argument("--cam-height", type=float, default=950.0, help="plugin camera height above terrain (m)")
     ap.add_argument("--fov", type=float, default=15.0, help="plugin vertical FOV (degrees)")
+    ap.add_argument("--edge-fill", action="store_true",
+                    help="ortho mode: skip stops past the heightmap's terrain edge and stretch the last "
+                         "in-terrain column/row crops to the edge instead (stops past the edge render "
+                         "void at an unreliable scale — Serhiivka 2026-12-06)")
     a = ap.parse_args()
 
     root = Path(a.indir)
@@ -144,16 +154,44 @@ def main() -> None:
         # world coords of output pixel centres inside one tile (west→east, north→south)
         loc_x = (np.arange(tile_x, dtype=np.float32) + 0.5) / out_ppm - step_x / 2.0
         loc_z = (np.arange(tile, dtype=np.float32) + 0.5) / out_ppm - a.step / 2.0
-        DX, DZ = np.meshgrid(loc_x, -loc_z)      # DZ: row 0 = north = +step/2
+        DX0, DZ0 = np.meshgrid(loc_x, -loc_z)    # DZ: row 0 = north = +step/2
+
+    if a.edge_fill and hm is None:
+        sys.exit("--edge-fill needs --heightmap (ortho mode)")
 
     for i, f in enumerate(frames):
         m = NAME_RE.match(f.name)
         x, z = float(m["x"]), float(m["z"])
-        if x + step_x / 2 <= x0 or x - step_x / 2 >= x1 or z + a.step / 2 <= z0 or z - a.step / 2 >= z1:
+        # Tile rectangle in world metres (west, east, south, north).
+        tx0, tx1, tz0, tz1 = x - step_x / 2, x + step_x / 2, z - a.step / 2, z + a.step / 2
+        if a.edge_fill:
+            if not hm.contains(x, z):
+                continue
+            # Last in-terrain column/row: its frame still sees ground up to the edge.
+            if tx1 < hm.extent_x and not hm.contains(x + step_x, z):
+                tx1 = hm.extent_x
+            if tz1 < hm.extent_z and not hm.contains(x, z + a.step):
+                tz1 = hm.extent_z
+        if tx1 <= x0 or tx0 >= x1 or tz1 <= z0 or tz0 >= z1:
             continue
         if hm is not None:
             frame = cv2.imread(str(f), cv2.IMREAD_COLOR)
-            cam_h = hm.at(x, z) + a.cam_height
+            if (tx1, tz1) != (x + step_x / 2, z + a.step / 2):
+                # Stretched edge tile: its own pixel grid on the same out_ppm lattice.
+                ntx = int(round((tx1 - tx0) * out_ppm))
+                ntz = int(round((tz1 - tz0) * out_ppm))
+                lx = (np.arange(ntx, dtype=np.float32) + 0.5) / out_ppm + (tx0 - x)
+                lz = (np.arange(ntz, dtype=np.float32) + 0.5) / out_ppm - (tz1 - z)
+                DX, DZ = np.meshgrid(lx, -lz)    # row 0 = north edge (tz1)
+            else:
+                DX, DZ = DX0, DZ0
+            # The plugin's MoveCamera starts from height 0 and adds the terrain
+            # height only if TryGetTerrainSurfaceY succeeds — a stop PAST the
+            # terrain edge (edge top-up columns/rows) flies at cam_height above
+            # sea level, not above the clamped edge elevation (Serhiivka
+            # 2026-12-06: ~20 % scale error, 40 m of void pasted over the edge).
+            ground = hm.at(x, z) if hm.contains(x, z) else 0.0
+            cam_h = ground + a.cam_height
             elev = hm.sample(x + DX, z + DZ)
             s = f_px / np.maximum(cam_h - elev, 1.0)          # px per metre at each pixel's elevation
             u = (fw - 1) / 2.0 + (DX * ux[0] + DZ * uz[0]) * s
@@ -185,8 +223,8 @@ def main() -> None:
                 c = c.transpose(Image.FLIP_TOP_BOTTOM)
             if tile != crop or tile_x != crop_x:
                 c = c.resize((tile_x, tile), Image.LANCZOS)
-        px = int(round((x - step_x / 2 - x0) * out_ppm))
-        py = int(round((z1 - (z + a.step / 2)) * out_ppm))  # north (max Z) at the top
+        px = int(round((tx0 - x0) * out_ppm))
+        py = int(round((z1 - tz1) * out_ppm))  # north (max Z) at the top
         mosaic.paste(c, (px, py))
         if i % 200 == 0:
             print(f"  {i}/{len(frames)}")
