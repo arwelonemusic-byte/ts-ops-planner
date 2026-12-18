@@ -2,6 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { hasDatabase, sql } from "@/lib/db";
 import { generateCode } from "@/lib/code";
 import { listFixtureReplays } from "@/lib/replayFixtures";
+import { DEV_REPLAY_STORE, createDevReplay } from "@/lib/devReplays";
+import {
+  canSeeLiveReplays,
+  ensureLockColumns,
+  isDevFixtureLocked,
+  isReplayLocked,
+} from "@/lib/replayLock";
 
 const MAX_RETRIES = 5;
 
@@ -61,19 +68,35 @@ export async function GET(req: NextRequest) {
 
   // Dev fixture fallback — see lib/replayFixtures.ts.
   if (!hasDatabase) {
-    const replays = (await listFixtureReplays()).slice(0, recent);
-    return NextResponse.json({ replays });
+    const seeLive = await canSeeLiveReplays(req);
+    const all = await listFixtureReplays();
+    const replays = all.filter((r) => seeLive || !isDevFixtureLocked(r.code)).slice(0, recent);
+    // liveHidden: the newest session is still being played and was left out.
+    const liveHidden = !seeLive && all.length > 0 && isDevFixtureLocked(all[0].code);
+    return NextResponse.json({ replays, liveHidden });
   }
 
   try {
     await ensureSchema();
+    await ensureLockColumns();
+    // Sessions still being played are left out for the public (see
+    // lib/replayLock.ts); over-fetch by a few so the list stays full.
     const rows = await sql`
-      SELECT code, world, meta, created_at
+      SELECT code, world, meta, created_at, last_flush_at, unlocked_at
       FROM replays
       ORDER BY created_at DESC
-      LIMIT ${recent}
+      LIMIT ${recent + 3}
     `;
-    return NextResponse.json({ replays: rows });
+    const seeLive = await canSeeLiveReplays(req);
+    const replays = rows
+      .filter((r) => seeLive || !isReplayLocked(r.last_flush_at, r.unlocked_at))
+      .slice(0, recent)
+      .map(({ code, world, meta, created_at }) => ({ code, world, meta, created_at }));
+    // liveHidden: the newest session is still being played and was left out,
+    // so "the newest replay" in this list is the game before it.
+    const liveHidden =
+      !seeLive && rows.length > 0 && isReplayLocked(rows[0].last_flush_at, rows[0].unlocked_at);
+    return NextResponse.json({ replays, liveHidden });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return NextResponse.json(
@@ -125,6 +148,17 @@ export async function POST(req: NextRequest) {
   // sql.json() is required for JSON params: the postgres driver JSON-
   // stringifies plain-string params again, so `${string}::jsonb` stores a
   // double-encoded jsonb *string* instead of the object (neon parsed it).
+  // Dev without a database: keep the session header in memory (lib/devReplays.ts).
+  if (DEV_REPLAY_STORE) {
+    for (let i = 0; i < MAX_RETRIES; i++) {
+      const candidate = generateCode();
+      if (createDevReplay(candidate, world, meta)) {
+        return NextResponse.json({ code: candidate });
+      }
+    }
+    return NextResponse.json({ error: "Failed to generate unique code" }, { status: 500 });
+  }
+
   const metaJson = sql.json(meta as never);
 
   try {

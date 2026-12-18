@@ -14,7 +14,7 @@ import type {
 } from "@/components/MapClient";
 import {
   loadReplay,
-  listRecentReplays,
+  listRecentReplaysInfo,
   indexReplay,
   getStateAt,
   getVehicleStateAt,
@@ -85,6 +85,8 @@ import LineOfSightPanel from "@/components/LineOfSightPanel";
 import { ReplayEventLog } from "@/components/ReplayEventLog";
 import { DebriefJoinModal } from "@/components/DebriefJoinModal";
 import { DebriefPanel } from "@/components/DebriefPanel";
+import { PlatoonNetPanel } from "@/components/PlatoonNetPanel";
+import { usePlatoonNet } from "@/lib/usePlatoonNet";
 import {
   fetchDebriefMe,
   joinDebriefRoom,
@@ -137,6 +139,10 @@ function MapLoadingFallback() {
 
 const STORAGE_KEY = "ts-ops-planner-markers-v1";
 const STORAGE_KEY_LINES = "ts-ops-planner-lines-v1";
+// Remote PL view (/pl/<CODE>): the platoon leader's own markers and lines for
+// that session. Separate from the planning canvas above, never pushed.
+const plStorageKey = (code: string) => `ts-ops-planner-pl-${code}`;
+const NO_OVERLAY_LINES: PlacedLine[] = [];
 const STORAGE_KEY_MAP = "ts-ops-planner-map-v1";
 const STORAGE_KEY_IMPORTED = "ts-ops-planner-imported-v1";
 const STORAGE_KEY_POLYGONS = "ts-ops-planner-polygons-v1";
@@ -533,6 +539,22 @@ export default function Page() {
   // Leaflet's `_leaflet_pos` error. Set at hydration, cleared by openFromHub.
   const [hubHold, setHubHold] = useState(false);
 
+  // Remote platoon leader view (/pl/<CODE>, see lib/plNet.ts). Plan mode with
+  // a private canvas, the session's synced plan + mission layer as a read-only
+  // overlay (held in replayOverlay), a slim tool rail and the Platoon Net
+  // panel. It never loads replay events: the PL must not see positions.
+  const [plSession, setPlSession] = useState<{ code: string; token: string | null } | null>(null);
+  const plCode = plSession?.code ?? null;
+  const plTokenRef = useRef<string | null>(null);
+  const plNet = usePlatoonNet(plCode, plSession?.token ?? null);
+  const [plShowPlan, setPlShowPlan] = useState(true);
+  const [plShowMission, setPlShowMission] = useState(true);
+  const [plOverlayOpen, setPlOverlayOpen] = useState(false);
+  const [plPlanCode, setPlPlanCode] = useState<string | null>(null);
+  // Set once the PL picks a map by hand: auto-detection stops overriding it.
+  const plMapPinnedRef = useRef(false);
+  const plOverlayWrapRef = useRef<HTMLDivElement>(null);
+
   // Voice rooms: Debrief (/debrief, Replay tab) and Plan Together (/plan/<CODE>, Plan tab).
   const [debriefConfigured, setDebriefConfigured] = useState(false);
   const [debriefViewer, setDebriefViewer] = useState<DebriefViewer | null>(null);
@@ -610,6 +632,9 @@ export default function Page() {
   const [ctrlPointerActive, setCtrlPointerActive] = useState(false);
   const replayLoadingCodeRef = useRef<string | null>(null);
   const debriefAutoLoadLatestRef = useRef(false);
+  // The newest session is still being played and its replay is locked for
+  // this viewer (lib/replayLock.ts): recentReplays[0] is the game before it.
+  const recentLiveHiddenRef = useRef(false);
 
   const showDebriefToast = useCallback((msg: string) => {
     setDebriefToast(msg);
@@ -871,6 +896,40 @@ export default function Page() {
   // Hydrate from localStorage once on mount.
   useEffect(() => {
     try {
+      const plMatch = window.location.pathname.match(/^\/pl\/([A-Za-z0-9]{4,16})\/?$/);
+      if (plMatch) {
+        const code = plMatch[1].toUpperCase();
+        const params = new URLSearchParams(window.location.search);
+        // The link's token works once: keep it out of the address bar and the
+        // history. The ref survives React's dev-mode double effect run.
+        const token = params.get("k") ?? plTokenRef.current;
+        plTokenRef.current = token;
+        if (params.has("k")) {
+          params.delete("k");
+          const qs = params.toString();
+          window.history.replaceState(null, "", window.location.pathname + (qs ? `?${qs}` : ""));
+        }
+        // The planning canvas in localStorage is neither loaded nor written.
+        suppressLocalStorageRef.current = true;
+        const own = localStorage.getItem(plStorageKey(code));
+        if (own) {
+          const parsed = JSON.parse(own) as { markers?: unknown; lines?: unknown; mapKey?: unknown };
+          setMarkers(normalizeStored(parsed.markers));
+          setLines(normalizeStoredLines(parsed.lines));
+          if (typeof parsed.mapKey === "string") setMapKey(findMap(parsed.mapKey).key);
+        }
+        const mapParam = params.get("map");
+        if (mapParam) {
+          setMapKey(findMap(mapParam).key);
+          plMapPinnedRef.current = true;
+        }
+        const plLabelColor = localStorage.getItem(STORAGE_KEY_LABEL_COLOR);
+        if (plLabelColor === "black" || plLabelColor === "white") setLabelColor(plLabelColor);
+        setTool(null);
+        setPlSession({ code, token });
+        setHydrated(true);
+        return;
+      }
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
         setMarkers(normalizeStored(JSON.parse(stored)));
@@ -993,6 +1052,64 @@ export default function Page() {
       // ignore
     }
   }, [savedCode, hydrated]);
+
+  // Remote PL: his own markers and lines live under a per-session key.
+  useEffect(() => {
+    if (!hydrated || !plCode) return;
+    try {
+      localStorage.setItem(plStorageKey(plCode), JSON.stringify({ markers, lines, mapKey }));
+    } catch {
+      // ignore
+    }
+  }, [markers, lines, mapKey, hydrated, plCode]);
+
+  // Remote PL: the session header gives the terrain and the plan synced in
+  // game (/syncplan can come after the PL opened the page, hence the poll).
+  const plReady = plNet.status === "ready";
+  useEffect(() => {
+    if (!plCode || !plReady) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const res = await fetch(`/api/pl/${encodeURIComponent(plCode)}/meta`);
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { world?: string; meta?: ReplayData["meta"] };
+        if (cancelled) return;
+        if (data.meta && !plMapPinnedRef.current) {
+          const key = resolveReplayMapKey({ world: data.world ?? "", meta: data.meta } as ReplayData);
+          if (key && key !== mapKeyRef.current) setMapKey(key);
+        }
+        const planCode = data.meta?.planCode;
+        setPlPlanCode(typeof planCode === "string" && planCode ? planCode : null);
+      } catch {
+        // Next poll retries.
+      }
+    };
+    void load();
+    const id = window.setInterval(load, 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [plCode, plReady]);
+
+  // Remote PL: show that plan (and its mission's Markers.layer) as the overlay.
+  useEffect(() => {
+    if (!plCode || !plPlanCode) return;
+    void handleLoadReplayPlanCode(plPlanCode);
+    // handleLoadReplayPlanCode only touches setters and refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plCode, plPlanCode]);
+
+  // Remote PL: click outside closes the overlay flyout.
+  useEffect(() => {
+    if (!plOverlayOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!plOverlayWrapRef.current?.contains(e.target as Node)) setPlOverlayOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [plOverlayOpen]);
 
   // Keyboard shortcuts:
   //   1 / 2 / 3 — switch to Marker / Line / Ruler tool
@@ -1445,8 +1562,12 @@ export default function Page() {
         m.id === id ? { ...m, worldX: p.worldX, worldY: p.worldY } : m,
       ),
     );
-    setSelectedId(id);
-    setSelectedLineId(null);
+    // Remote PL with no tool open: a drag only moves, it does not open the
+    // edit panel (a click does).
+    if (!(plCode && tool === null)) {
+      setSelectedId(id);
+      setSelectedLineId(null);
+    }
     setSavedCode(null);
     if (target) {
       broadcastPlanPacket({
@@ -1458,6 +1579,8 @@ export default function Page() {
 
   function handleLineClick(id: string) {
     if (ctrlHeldRef.current) return;
+    // Remote PL: the synced plan's lines are a read-only overlay.
+    if (plCode && !lines.some((l) => l.id === id)) return;
     layerClickAtRef.current = Date.now();
     setSelectedLineId((prev) => (prev === id ? null : id));
     setSelectedId(null);
@@ -1777,13 +1900,40 @@ export default function Page() {
   //
   // In replay mode everything comes from the replay's own overlay.
   const planReadOnly = mode === "replay";
-  const shown = useMemo(
-    () =>
-      mode === "replay"
-        ? replayOverlay
-        : { markers, lines, importedMarkers, polygons: importedPolygons },
-    [mode, replayOverlay, markers, lines, importedMarkers, importedPolygons],
-  );
+  const shown = useMemo(() => {
+    if (mode === "replay") return { ...replayOverlay, overlayLines: NO_OVERLAY_LINES };
+    // Remote PL: his own markers and lines stay editable; the session's plan
+    // and mission layer ride along read-only, each behind its own toggle.
+    if (plCode) {
+      return {
+        markers,
+        lines,
+        importedMarkers: [
+          ...(plShowMission ? replayOverlay.importedMarkers : []),
+          ...(plShowPlan ? replayOverlay.markers : []),
+        ],
+        polygons: plShowMission ? replayOverlay.polygons : [],
+        overlayLines: plShowPlan ? replayOverlay.lines : NO_OVERLAY_LINES,
+      };
+    }
+    return {
+      markers,
+      lines,
+      importedMarkers,
+      polygons: importedPolygons,
+      overlayLines: NO_OVERLAY_LINES,
+    };
+  }, [
+    mode,
+    replayOverlay,
+    markers,
+    lines,
+    importedMarkers,
+    importedPolygons,
+    plCode,
+    plShowPlan,
+    plShowMission,
+  ]);
   // Imported first so placed markers render on top when positions collide.
   // Imported markers render with readOnly=true so MapClient skips selection,
   // drag, and event handlers for them. In replay mode the plan overlay (when
@@ -1808,13 +1958,23 @@ export default function Page() {
   // Renderable lines for the map: append in-progress draft rubber-band if drafting.
   const renderableLines: RenderableLine[] = useMemo(
     () =>
-      shown.lines.map((l) => ({
-        id: l.id,
-        color: findColor(l.colorName).hex,
-        widthMeters: LINE_WIDTH_METERS[l.width],
-        points: l.points,
-        selected: l.id === selectedLineId,
-      })),
+      [
+        ...shown.overlayLines.map((l) => ({
+          id: l.id,
+          color: findColor(l.colorName).hex,
+          widthMeters: LINE_WIDTH_METERS[l.width],
+          points: l.points,
+          selected: false,
+          readOnly: true,
+        })),
+        ...shown.lines.map((l) => ({
+          id: l.id,
+          color: findColor(l.colorName).hex,
+          widthMeters: LINE_WIDTH_METERS[l.width],
+          points: l.points,
+          selected: l.id === selectedLineId,
+        })),
+      ],
     [shown, selectedLineId],
   );
   // What both viewports receive: the plan (always in plan mode, behind the
@@ -2187,13 +2347,20 @@ export default function Page() {
     setReplayError(null);
     setReplayLoadProgress({ loaded: 0, total: -1 });
     try {
-      const data = await loadReplay(code, (loaded, total) => {
-        setReplayLoadProgress({ loaded, total });
-      });
+      const data = await loadReplay(
+        code,
+        (loaded, total) => {
+          setReplayLoadProgress({ loaded, total });
+        },
+        // In a debrief room the host's unlock may still be on its way.
+        debriefSessionRef.current ? 2 : 0,
+      );
       setReplay(data);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setReplayError(msg === "not_found" ? "notFound" : "failed");
+      setReplayError(
+        msg === "not_found" ? "notFound" : msg === "live" ? "live" : "failed",
+      );
     } finally {
       setReplayLoading(false);
       setReplayLoadProgress(null);
@@ -2717,6 +2884,20 @@ export default function Page() {
     [],
   );
 
+  // A replay of a session still being played is locked for the public
+  // (lib/replayLock.ts). The host driving a debrief lifts the lock so the
+  // followers can load it; harmless for a replay that isn't locked.
+  const unlockedReplayRef = useRef<string | null>(null);
+  useEffect(() => {
+    const code = replay?.code;
+    if (!isSyncDriver || mode !== "replay" || !code) return;
+    if (unlockedReplayRef.current === code) return;
+    unlockedReplayRef.current = code;
+    void fetch(`/api/replays/${encodeURIComponent(code)}/unlock`, {
+      method: "POST",
+    }).catch(() => {});
+  }, [isSyncDriver, mode, replay?.code]);
+
   // Broadcast discrete state changes from host whenever sync is active.
   useEffect(() => {
     if (!isSyncDriver || mode !== "replay") return;
@@ -2947,6 +3128,12 @@ export default function Page() {
       return;
     }
     debriefAutoLoadLatestRef.current = false;
+    // Don't open the previous game by mistake while the one people came to
+    // debrief is still locked; the host's sync brings the right one.
+    if (recentLiveHiddenRef.current) {
+      setReplayError("live");
+      return;
+    }
     const newest = recentReplays[0];
     const ageMs = Date.now() - Date.parse(newest.created_at);
     if (Number.isFinite(ageMs) && ageMs <= 6 * 60 * 60 * 1000) {
@@ -3108,9 +3295,11 @@ export default function Page() {
     if (replay) return;
     let cancelled = false;
     setRecentReplaysError(false);
-    listRecentReplays(10)
-      .then((items) => {
-        if (!cancelled) setRecentReplays(items);
+    listRecentReplaysInfo(10)
+      .then((info) => {
+        if (cancelled) return;
+        recentLiveHiddenRef.current = info.liveHidden;
+        setRecentReplays(info.replays);
       })
       .catch(() => {
         if (!cancelled) setRecentReplaysError(true);
@@ -3127,6 +3316,9 @@ export default function Page() {
     return `${m}:${r.toString().padStart(2, "0")}`;
   }
 
+  // Remote PL with no tool open: his own markers and lines can still be
+  // moved and selected, and a selection brings up its edit panel.
+  const plIdle = !!plCode && tool === null;
   const isLinePanel = (tool === "line" || selectedLine) && !selected;
   const headerCategoryIcon = isLinePanel
     ? "/icons/figma/highlighter-small.svg"
@@ -3153,7 +3345,7 @@ export default function Page() {
   // Panel bodies are rendered in two places (desktop sidebar, mobile bottom
   // sheet), so hoist the JSX here and let each wrapper supply its own
   // positioning classes.
-  const markerLinePanelBody = (tool === "marker" || tool === "line") ? (
+  const markerLinePanelBody = (tool === "marker" || tool === "line" || (plIdle && (selected || selectedLine))) ? (
     <>
       {/* Header */}
       <div className="flex flex-col gap-2">
@@ -3643,7 +3835,11 @@ export default function Page() {
           </button>
           {replayError && (
             <div className="rounded-[8px] bg-red-900/40 border border-red-700 p-3 text-[12px] text-red-100">
-              {replayError === "notFound" ? t("replay.notFound") : t("replay.failed")}
+              {replayError === "notFound"
+                ? t("replay.notFound")
+                : replayError === "live"
+                  ? t("replay.live")
+                  : t("replay.failed")}
             </div>
           )}
         </>
@@ -3959,7 +4155,7 @@ export default function Page() {
       }
     >
       <div
-        className="absolute top-0 left-0 right-0 bottom-0 md:bottom-0 motion-reduce:transition-none"
+        className={`absolute top-0 left-0 right-0 bottom-0 md:bottom-0 motion-reduce:transition-none ${plCode ? "md:left-[64px]" : ""}`}
         style={{
           bottom: mobileSheetPx,
           transition: `bottom ${SHEET_MS}ms ${SHEET_EASE}`,
@@ -3999,7 +4195,7 @@ export default function Page() {
                     : "off"
           }
           linesInteractive={mode !== "replay" && tool !== "line" && tool !== "ruler" && !ctrlPointerActive}
-          markersInteractive={mode !== "replay" && tool === "marker" && !ctrlPointerActive}
+          markersInteractive={mode !== "replay" && (tool === "marker" || plIdle) && !ctrlPointerActive}
           onMapClick={handleMapClick}
           onMapDoubleClick={handleMapDoubleClick}
           onMapMouseMove={handleMapMouseMove}
@@ -4022,7 +4218,7 @@ export default function Page() {
           onToggleView={() => setView3D(!view3D)}
           satLayer={satLayer}
           onToggleSat={toggleSat}
-          rightOffset={!!debriefSession}
+          rightOffset={plCode ? "wide" : !!debriefSession}
           interactionLocked={isSyncedFollower}
           onCameraChange={handleMapCameraChange}
           pointers={activePointers}
@@ -4053,7 +4249,7 @@ export default function Page() {
                       : "off"
             }
             linesInteractive={mode !== "replay" && tool !== "line" && tool !== "ruler" && !ctrlPointerActive}
-            markersInteractive={mode !== "replay" && tool === "marker" && !ctrlPointerActive}
+            markersInteractive={mode !== "replay" && (tool === "marker" || plIdle) && !ctrlPointerActive}
             onMapClick={handleMapClick}
             onMapDoubleClick={handleMapDoubleClick}
             onMapMouseMove={handleMapMouseMove}
@@ -4079,7 +4275,7 @@ export default function Page() {
             onToggleView={() => setView3D(false)}
             satLayer={satLayer}
             onToggleSat={toggleSat}
-            rightOffset={!!debriefSession}
+            rightOffset={plCode ? "wide" : !!debriefSession}
             interactionLocked={isSyncedFollower}
             onCameraChange={handleMapCameraChange}
             pointers={activePointers}
@@ -4089,10 +4285,161 @@ export default function Page() {
       </div>
       {rulerMode === "line" && losResult && <LineOfSightPanel result={losResult} />}
 
+      {plCode && (
+        <nav
+          aria-label={t("pl.rail.label")}
+          className="hidden md:flex absolute left-0 top-0 bottom-0 w-[64px] z-[1600] flex-col items-center gap-2 py-3 bg-[#202427] border-r border-[#2e3439]"
+        >
+          <div
+            title={t("pl.rail.badge")}
+            className="size-[40px] rounded-[8px] bg-[#14181a] border border-[#2e3439] flex items-center justify-center font-slab font-bold text-[14px] text-[#f4db50]"
+          >
+            PL
+          </div>
+          <div className="w-7 h-px bg-[#2e3439] my-1" />
+          <ToolSquare
+            active={tool === "marker"}
+            onClick={() => switchTool(tool === "marker" ? null : "marker")}
+            iconSrc="/icons/figma/marker-pin.svg"
+            title={t("tool.marker")}
+            hotkey="1"
+          />
+          <ToolSquare
+            active={tool === "line"}
+            onClick={() => switchTool(tool === "line" ? null : "line")}
+            iconSrc="/icons/figma/highlighter-line.svg"
+            title={t("tool.line")}
+            hotkey="2"
+          />
+          <ToolSquare
+            active={tool === "ruler"}
+            onClick={() => switchTool(tool === "ruler" ? null : "ruler")}
+            iconSrc="/icons/figma/ruler-vertical.svg"
+            title={t("tool.ruler")}
+            hotkey="3"
+          />
+          <div className="w-7 h-px bg-[#2e3439] my-1" />
+          <button
+            type="button"
+            disabled
+            title={t("pl.rail.artillery")}
+            aria-label={t("pl.rail.artillery")}
+            className="relative size-[40px] rounded-[8px] bg-[#2e3439] flex items-center justify-center cursor-not-allowed"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden fill="none" stroke="rgba(244,219,80,0.45)" strokeWidth="2" strokeLinecap="round">
+              <circle cx="12" cy="12" r="7" />
+              <circle cx="12" cy="12" r="1.6" fill="rgba(244,219,80,0.45)" />
+              <path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4" />
+            </svg>
+            <span className="absolute left-1/2 -bottom-[7px] -translate-x-1/2 px-1 py-px rounded-[4px] bg-[#14181a] border border-[#2e3439] text-[9px] leading-[11px] font-bold tracking-[0.06em] text-white/70 whitespace-nowrap">
+              {t("pl.rail.later")}
+            </span>
+          </button>
+          <div className="w-7 h-px bg-[#2e3439] mt-3 mb-1" />
+          <div ref={plOverlayWrapRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setPlOverlayOpen((v) => !v)}
+              title={t("pl.rail.overlay")}
+              aria-label={t("pl.rail.overlay")}
+              aria-expanded={plOverlayOpen}
+              className={`relative size-[40px] rounded-[8px] bg-[#2e3439] hover:bg-[#3a4249] flex items-center justify-center border transition-colors ${
+                plOverlayOpen ? "border-[#f4db50]" : "border-transparent"
+              }`}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden fill="none" stroke="#f4db50" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="5" cy="19" r="2.2" />
+                <circle cx="19" cy="5" r="2.2" />
+                <path d="M7 18c6 0 1-8 7-8h1.5M16.5 6.5 14 9" />
+              </svg>
+              {plPlanCode && plShowPlan && (
+                <span className="absolute top-1 right-1 w-[6px] h-[6px] rounded-full bg-[#7ad99a]" />
+              )}
+            </button>
+            {plOverlayOpen && (
+              <div className="absolute left-[52px] top-0 w-[248px] px-4 pt-[14px] pb-4 rounded-[12px] bg-[#202427] border border-[#2e3439] shadow-[0px_16px_32px_0px_rgba(0,0,0,0.45)] flex flex-col gap-3">
+                <div className="flex items-center gap-[10px]">
+                  <Toggle checked={plShowPlan} onChange={setPlShowPlan} ariaLabel={t("pl.overlay.plan")} />
+                  <span className="text-[13px] font-medium text-white">{t("pl.overlay.plan")}</span>
+                  {plPlanCode && (
+                    <span className="ml-auto font-mono text-[12px] text-white/60">{plPlanCode}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-[10px]">
+                  <Toggle checked={plShowMission} onChange={setPlShowMission} ariaLabel={t("pl.overlay.mission")} />
+                  <span className="text-[13px] font-medium text-white">{t("pl.overlay.mission")}</span>
+                </div>
+                <div className="text-[11px] leading-[15px] text-white/55">
+                  {plPlanCode ? t("pl.overlay.note", { code: plPlanCode }) : t("pl.overlay.noPlan")}
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="flex-1" />
+          <div ref={menuWrapRef} className="relative">
+            <ToolSquare
+              active={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+              iconSrc="/icons/figma/menu-dots.svg"
+              title={t("tool.options")}
+            />
+            {menuOpen && (
+              <MenuDropdown
+                plMode
+                triggerRef={menuWrapRef}
+                onClose={() => setMenuOpen(false)}
+                onClearAll={() => {
+                  setMenuOpen(false);
+                  clearAll();
+                }}
+                onImport={() => {}}
+                onImportCode={() => {}}
+                onHelp={() => {
+                  setMenuOpen(false);
+                  setHelpOpen(true);
+                }}
+                onOpenMapPicker={() => {
+                  setMenuOpen(false);
+                  setMenuPicker("map");
+                }}
+                onOpenLanguagePicker={() => {
+                  setMenuOpen(false);
+                  setMenuPicker("language");
+                }}
+                onOpenModePicker={() => {}}
+                onOpenLabelColorPicker={() => {
+                  setMenuOpen(false);
+                  setMenuPicker("labelColor");
+                }}
+                onPickLabelColor={(c) => {
+                  setMenuOpen(false);
+                  setLabelColor(c);
+                }}
+                currentLabelColor={labelColor}
+                onPickMap={(k) => {
+                  setMenuOpen(false);
+                  plMapPinnedRef.current = true;
+                  handlePickPlanMap(k);
+                }}
+                onPickMode={() => {}}
+                disabledClear={markers.length + lines.length === 0}
+                currentMapKey={mapKey}
+                currentMode="plan"
+                isReplayMode={false}
+              />
+            )}
+          </div>
+        </nav>
+      )}
+
       <div
-        className="pointer-events-none absolute top-2 left-2 right-2 md:left-4 md:top-4 md:bottom-4 md:right-auto md:w-[360px] z-[1500] flex flex-col gap-4"
+        className={`pointer-events-none absolute top-2 left-2 right-2 md:top-4 md:bottom-4 md:right-auto md:w-[360px] z-[1500] flex flex-col gap-4 ${
+          plCode ? "md:left-[80px]" : "md:left-4"
+        }`}
       >
-        {/* Tool switcher — buttons float individually (no container panel). */}
+        {/* Tool switcher — buttons float individually (no container panel).
+            The remote PL view has its own rail instead. */}
+        {!plCode && (
         <div className="pointer-events-auto flex items-center gap-[10px] shrink-0">
           {/* Desktop-only top-level mode toggle. Mobile hides this — the
               tool row is too narrow to fit a segmented toggle alongside the
@@ -4252,6 +4599,7 @@ export default function Page() {
             </div>
           </div>
         </div>
+        )}
 
         {/* Sync status / host toggle — sits right above whichever control panel
             is active on desktop. */}
@@ -4414,12 +4762,13 @@ export default function Page() {
         )}
 
         {/* The TS Hub plan this canvas pushes into (lib/hubLink.ts). */}
-        {mode === "plan" && hubCtx?.key && (
+        {mode === "plan" && !plCode && hubCtx?.key && (
           <HubPlanCard ctx={hubCtx} onDetach={() => setHubCtx(null)} />
         )}
 
-        {/* Push to Reforger — desktop only, plan-mode only. */}
-        {mode === "plan" && (
+        {/* Push to Reforger — desktop only, plan-mode only (never from the
+            remote PL view: his markers stay out of the game). */}
+        {mode === "plan" && !plCode && (
           <button
             type="button"
             onClick={save}
@@ -4663,6 +5012,10 @@ export default function Page() {
             setVoicePath(null);
           }}
         />
+      )}
+
+      {plSession && (
+        <PlatoonNetPanel code={plSession.code} token={plSession.token} net={plNet} />
       )}
 
       {debriefSession && (
@@ -5478,7 +5831,11 @@ function MenuDropdown({
   voiceActive = false,
   voiceLabel = "",
   onVoiceAction,
+  plMode = false,
 }: {
+  /** Remote PL rail: opens to the right of the button, upwards, and keeps
+   *  only what applies there (map, language, labels, clear own markers). */
+  plMode?: boolean;
   triggerRef?: React.RefObject<HTMLDivElement | null>;
   onClose: () => void;
   onClearAll: () => void;
@@ -5542,7 +5899,9 @@ function MenuDropdown({
   return (
     <div
       ref={ref}
-      className="absolute right-0 top-[56px] min-w-[220px] bg-[#202427] border border-[#2e3439] rounded-[8px] shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] py-1 z-[1700]"
+      className={`absolute min-w-[220px] bg-[#202427] border border-[#2e3439] rounded-[8px] shadow-[0px_16px_32px_0px_rgba(0,0,0,0.4)] py-1 z-[1700] ${
+        plMode ? "left-[52px] bottom-0" : "right-0 top-[56px]"
+      }`}
     >
       {/* Desktop: hover-flyout submenus anchored to the right edge.
           Mode used to be a submenu here too — promoted to a top-level
@@ -5659,11 +6018,13 @@ function MenuDropdown({
           too narrow to fit it — Mode comes back into the menu on small
           viewports only. */}
       <div className="md:hidden">
-        <MenuRow
-          label={t("menu.mode")}
-          valueLabel={currentModeLabel}
-          onClick={onOpenModePicker}
-        />
+        {!plMode && (
+          <MenuRow
+            label={t("menu.mode")}
+            valueLabel={currentModeLabel}
+            onClick={onOpenModePicker}
+          />
+        )}
         <MenuRow
           label={t("menu.map")}
           valueLabel={currentMapLabel}
@@ -5685,27 +6046,31 @@ function MenuDropdown({
       {!isReplayMode && (
         <>
           <div className="my-1 h-px bg-[#2e3439]" />
-          <button
-            type="button"
-            onClick={onImport}
-            className="w-full text-left px-3 py-2 text-[14px] leading-[20px] text-white hover:bg-[#2e3439] transition-colors"
-          >
-            {t("menu.import")}
-          </button>
-          <button
-            type="button"
-            onClick={onImportCode}
-            className="w-full text-left px-3 py-2 text-[14px] leading-[20px] text-white hover:bg-[#2e3439] transition-colors"
-          >
-            {t("menu.importCode")}
-          </button>
+          {!plMode && (
+            <>
+              <button
+                type="button"
+                onClick={onImport}
+                className="w-full text-left px-3 py-2 text-[14px] leading-[20px] text-white hover:bg-[#2e3439] transition-colors"
+              >
+                {t("menu.import")}
+              </button>
+              <button
+                type="button"
+                onClick={onImportCode}
+                className="w-full text-left px-3 py-2 text-[14px] leading-[20px] text-white hover:bg-[#2e3439] transition-colors"
+              >
+                {t("menu.importCode")}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={onClearAll}
             disabled={disabledClear}
             className="w-full text-left px-3 py-2 text-[14px] leading-[20px] text-[#f26f63] hover:bg-[#f26f63]/10 disabled:text-[#f26f63]/30 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors"
           >
-            {t("menu.clearAll")}
+            {plMode ? t("pl.menu.clear") : t("menu.clearAll")}
           </button>
         </>
       )}

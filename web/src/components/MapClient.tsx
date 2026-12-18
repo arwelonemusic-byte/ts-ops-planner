@@ -53,6 +53,9 @@ export type RenderableLine = {
   widthMeters: number;  // world thickness — converted to px per zoom
   points: [number, number][]; // [[worldX, worldY], ...]
   selected: boolean;
+  /** Overlay line (e.g. the session plan in the remote PL view): drawn, but
+   *  never hit-tested, so clicks fall through to the map. */
+  readOnly?: boolean;
 };
 
 export type RenderablePolygon = {
@@ -1412,7 +1415,7 @@ export default function MapClient({
   /** The HUD cluster without a 3D button (the read-only embed has no 3D view). */
   showControls?: boolean;
   /** Shift top-right controls left when the right-side Debrief panel is open. */
-  rightOffset?: boolean;
+  rightOffset?: boolean | "wide";
   /** Lock pan/zoom/HUD when synced to a Debrief host. */
   interactionLocked?: boolean;
   /** Fires when the local user pans or zooms the 2D map. */
@@ -1587,7 +1590,7 @@ export default function MapClient({
           ln={ln}
           zoom={zoom}
           opacity={planOpacity}
-          interactive={linesInteractive}
+          interactive={linesInteractive && !ln.readOnly}
           cbRef={planCbRef}
         />
       ))}

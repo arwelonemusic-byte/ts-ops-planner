@@ -2,6 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { hasDatabase, sql } from "@/lib/db";
 import { isValidCode } from "@/lib/code";
 import { getFixtureReplay } from "@/lib/replayFixtures";
+import {
+  canSeeLiveReplays,
+  ensureLockColumns,
+  isDevFixtureLocked,
+  isReplayLocked,
+} from "@/lib/replayLock";
+
+// A session still being played is not served to the public — see
+// lib/replayLock.ts.
+function liveResponse(): NextResponse {
+  return NextResponse.json({ error: "live" }, { status: 403 });
+}
 
 // Hard ceiling on a single chunk fetch. Each event is ~95 bytes raw, so 25k
 // events ~= 2.4 MB JSON — well under Vercel's 4.5 MB serverless body cap
@@ -48,9 +60,24 @@ export async function GET(
 
   // Dev fixture fallback — see lib/replayFixtures.ts.
   if (!hasDatabase) {
+    if (isDevFixtureLocked(code) && !(await canSeeLiveReplays(req))) return liveResponse();
     const payload = await getFixtureReplay(code, offset, limit);
     if (!payload) return NextResponse.json({ error: "Not found" }, { status: 404 });
     return NextResponse.json(payload);
+  }
+
+  await ensureLockColumns();
+  const lockRows = await sql`
+    SELECT last_flush_at, unlocked_at FROM replays WHERE code = ${code}
+  `;
+  if (lockRows.length === 0) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+  if (
+    isReplayLocked(lockRows[0].last_flush_at, lockRows[0].unlocked_at) &&
+    !(await canSeeLiveReplays(req))
+  ) {
+    return liveResponse();
   }
 
   // Chunked path: SQL-side slice so the function never holds the full events

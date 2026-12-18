@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sql } from "@/lib/db";
 import { isValidCode } from "@/lib/code";
+import { ensureLockColumns } from "@/lib/replayLock";
+import { DEV_REPLAY_STORE, appendDevReplayEvents } from "@/lib/devReplays";
 
 export async function POST(
   req: NextRequest,
@@ -47,7 +49,18 @@ export async function POST(
       ? data.planCode
       : null;
 
+  // Dev without a database: count the events and drop them (lib/devReplays.ts).
+  if (DEV_REPLAY_STORE) {
+    const eventCount = appendDevReplayEvents(code, data.events.length, planCode);
+    if (eventCount === null) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+    return NextResponse.json({ ok: true, eventCount });
+  }
+
   try {
+    // last_flush_at marks the session as running (lib/replayLock.ts).
+    await ensureLockColumns();
     // Two-branch query so we don't run jsonb_set with a null when no plan
     // code is provided. Both branches share the same events append.
     // sql.json() is required for JSON params: the postgres driver JSON-
@@ -58,13 +71,15 @@ export async function POST(
           UPDATE replays
           SET
             events = events || ${sql.json(data.events as never)}::jsonb,
+            last_flush_at = NOW(),
             meta = jsonb_set(meta, '{planCode}', to_jsonb(${planCode}::text))
           WHERE code = ${code}
           RETURNING jsonb_array_length(events) AS event_count
         `
       : await sql`
           UPDATE replays
-          SET events = events || ${sql.json(data.events as never)}::jsonb
+          SET events = events || ${sql.json(data.events as never)}::jsonb,
+              last_flush_at = NOW()
           WHERE code = ${code}
           RETURNING jsonb_array_length(events) AS event_count
         `;

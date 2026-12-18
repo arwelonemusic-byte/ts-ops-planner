@@ -136,7 +136,7 @@ type Props = {
   satLayer?: boolean;
   onToggleSat?: () => void;
   /** Shift top-right controls left when the right-side Debrief panel is open. */
-  rightOffset?: boolean;
+  rightOffset?: boolean | "wide";
   /** Lock pan/orbit/zoom/WASD/HUD when synced to a Debrief host. */
   interactionLocked?: boolean;
   /** Fires when the local user moves the 3D camera. */
@@ -1366,7 +1366,8 @@ export default function MapClient3D({
         if (ln.points.length < 2) continue;
         const sampled = samplePolyline(g, ln.points);
         const positions = drapeSampled(g, sampled, LINE_LIFT);
-        world.planLinePicks.push({ id: ln.id, pts: sampled, widthMeters: ln.widthMeters });
+        if (!ln.readOnly)
+          world.planLinePicks.push({ id: ln.id, pts: sampled, widthMeters: ln.widthMeters });
         if (ln.selected) {
           const halo = makePlanLine(
             positions,
@@ -2495,7 +2496,7 @@ export default function MapClient3D({
 
       {/* coordinate + elevation readout (no scale bar — perspective has no
           single scale) */}
-      <div className={`max-md:hidden absolute ${rightOffset ? "right-[312px]" : "right-4"} bottom-4 z-[1000] pointer-events-none`}>
+      <div className={`max-md:hidden absolute ${rightOffset === "wide" ? "right-[392px]" : rightOffset ? "right-[312px]" : "right-4"} bottom-4 z-[1000] pointer-events-none`}>
         <div className="bg-[rgba(32,36,39,0.9)] rounded-[8px] px-[10px] py-[6px] shadow-[0px_4px_12px_0px_rgba(0,0,0,0.4)]">
           <span ref={coordsRef} className="font-mono text-[11px] leading-none font-medium text-white/75">
             {"—"}

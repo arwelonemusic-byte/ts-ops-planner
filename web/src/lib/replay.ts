@@ -1131,10 +1131,18 @@ export type ReplaySummary = {
 };
 
 export async function listRecentReplays(limit = 10): Promise<ReplaySummary[]> {
+  return (await listRecentReplaysInfo(limit)).replays;
+}
+
+/** The list plus `liveHidden`: the newest session is still being played and
+ *  is not in it (lib/replayLock.ts), so replays[0] is the game before. */
+export async function listRecentReplaysInfo(
+  limit = 10,
+): Promise<{ replays: ReplaySummary[]; liveHidden: boolean }> {
   const res = await fetch(`/api/replays?recent=${encodeURIComponent(String(limit))}`);
   if (!res.ok) throw new Error(`list_failed:${res.status}`);
-  const body = (await res.json()) as { replays: ReplaySummary[] };
-  return body.replays;
+  const body = (await res.json()) as { replays: ReplaySummary[]; liveHidden?: boolean };
+  return { replays: body.replays, liveHidden: body.liveHidden === true };
 }
 
 /** Per-chunk fetch size. Each event is ~95 bytes, so 20k events ≈ 2 MB —
@@ -1277,13 +1285,23 @@ function trimToFirstPlayer(events: ReplayEvent[]): ReplayEvent[] {
 export async function loadReplay(
   code: string,
   onProgress?: LoadProgress,
+  // Extra attempts when the replay is locked as a running session (403
+  // "live"): a debrief follower can ask a moment before the host's unlock
+  // lands. 0 for an ordinary load.
+  liveRetries = 0,
 ): Promise<ReplayData> {
   // First chunk: serves dual purpose. We get the metadata (code, world,
   // meta, created_at) AND the total event count to plan further fetches.
   const firstUrl = `/api/replays/${encodeURIComponent(code)}?offset=0&limit=${CHUNK_LIMIT}`;
-  const firstRes = await fetch(firstUrl);
+  let firstRes = await fetch(firstUrl);
+  for (let i = 0; i < liveRetries && firstRes.status === 403; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    firstRes = await fetch(firstUrl);
+  }
   if (!firstRes.ok) {
     if (firstRes.status === 404) throw new Error("not_found");
+    // A session still being played is not served (lib/replayLock.ts).
+    if (firstRes.status === 403) throw new Error("live");
     throw new Error(`load_failed:${firstRes.status}`);
   }
   const firstChunk = (await firstRes.json()) as ReplayData & {
