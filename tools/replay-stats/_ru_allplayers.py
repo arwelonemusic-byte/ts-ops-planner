@@ -14,19 +14,26 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 
+REPLAY_URL = "https://planner.tacticalshift.ru/?replay="
+
+
 def all_ranked(d):
     return [(k, v) for k, v in sorted(d.items(), key=lambda kv: -kv[1]) if v > 0]
 
 
-def render_ru(stats_list, combined, codes):
+def render_ru(stats_list, combined, codes, mission=""):
     out = []
     multi = len(stats_list) > 1
-    title = " + ".join(f"`{c}`" for c in codes)
-    out.append(f"# Статистика операции — {title}")
-    out.append("")
+    # H1 carries the mission name (worldFileName, underscores -> spaces) so the
+    # report can be pasted into Discord without hand-editing. Replay codes stay
+    # discoverable through the Povtor URLs below.
+    title = mission.replace("_", " ").strip() or " + ".join(f"`{c}`" for c in codes)
+    out.append(f"# Статистика операции {title}")
     if multi:
         out.append(f"Объединено по **{len(stats_list)}** реплеям (одна операция, разбитая перезапуском сервера).")
-        out.append("")
+    out.append("## Повтор")
+    for c in codes:
+        out.append(f"{REPLAY_URL}{c}")
 
     out.append("## Итоги операции")
     out.append(f"- ⏱ **Длительность**: {rs.fmt_duration(combined['duration_ms'])}")
@@ -37,13 +44,7 @@ def render_ru(stats_list, combined, codes):
     out.append(f"- 🚀 **Ракеты (игроки)**: {sum(combined['rockets_by_name'].values()):,}")
     out.append(f"- ☠️ **Погибло игроков**: {combined['total_player_deaths']}")
     out.append(f"- 🪖 **Уничтожено ИИ**: {combined['total_ai_deaths']}")
-    player_ai_kills_total = sum(combined["ai_kills_by_name"].values())
-    pvp_kills_total = sum(combined["pvp_kills_by_name"].values())
-    out.append(f"- 🎯 **ИИ уничтожено игроками**: {player_ai_kills_total}")
-    if pvp_kills_total:
-        out.append(f"- ⚔️ **PvP-убийства игроками**: {pvp_kills_total}")
     out.append(f"- 🤝 **Случаев дружественного огня**: {len(combined['team_kills'])}")
-    out.append(f"- 🛣 **Дистанция, пройденная игроками**: {rs.fmt_distance_m(combined['total_distance_m'])}")
     out.append("")
     if combined["names"]:
         out.append("**Состав**: " + ", ".join(f"`{n}`" for n in sorted(combined["names"])))
@@ -56,14 +57,9 @@ def render_ru(stats_list, combined, codes):
         out.append(f"### {label}")
         for name, v in ranked:
             out.append(f"- `{name}` — {fmt(v)}")
-        out.append("")
 
     out.append("## Рейтинги (все игроки)")
-    out.append("")
     block("🎯 Убийства ИИ", combined["ai_kills_by_name"])
-    block("🔫 Выстрелов", combined["shots_by_name"])
-    block("💣 Гранаты + подствольник", combined["grenades_by_name"])
-    block("🚀 Ракеты", combined["rockets_by_name"])
     block("☠️ Смертей", combined["deaths_by_name"])
     block("🩸 Раз нокаутирован", combined["incaps_by_name"])
 
@@ -74,15 +70,15 @@ def render_ru(stats_list, combined, codes):
                 out.append(f"- `{killer_name}` → `{victim_name}`")
             else:
                 out.append(f"- `{killer_name}` → союзный ИИ")
-        out.append("")
 
     # --- Achievements ---
     out.append("## Достижения")
-    out.append("")
     ach = []
-    if combined["first_shot_global"] is not None:
-        _, n = combined["first_shot_global"]
-        ach.append(f"- 🔫 **Первая кровь** — `{n}` (первый выстрел операции)")
+    # "Первая кровь" = first AI kill, not first shot: players test-fire at
+    # spawn, so the first shot never reflected first contact.
+    if combined["first_ai_kill_global"] is not None:
+        _, n = combined["first_ai_kill_global"]
+        ach.append(f"- 🔫 **Первая кровь** — `{n}` (первое убийство ИИ)")
     if combined["first_death_global"] is not None:
         _, n = combined["first_death_global"]
         ach.append(f"- ⚰️ **Первопроходец того света** — `{n}` (погиб первым)")
@@ -207,13 +203,16 @@ def main():
     # player bucket and attributes their AI kills.
     rs.SYSTEM_PLAYER_NAMES = set()
     stats_list = []
+    mission = ""
     for c in codes:
         replay = rs.fetch_replay(c)
+        if not mission:
+            mission = (replay.get("meta") or {}).get("worldFileName", "") or ""
         if labels:
             inject_labels(replay, labels)
         stats_list.append(rs.compute_stats(replay, extra_excluded_names=excluded))
     combined = rs.combine(stats_list)
-    print(render_ru(stats_list, combined, codes))
+    print(render_ru(stats_list, combined, codes, mission))
 
 
 if __name__ == "__main__":

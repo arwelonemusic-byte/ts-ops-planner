@@ -22,7 +22,7 @@ from math import sqrt
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-BASE_URL = "https://ts-ops-planner-web.vercel.app"
+BASE_URL = "https://planner.tacticalshift.ru"
 CHUNK_LIMIT = 20000
 
 # Single-tick position jumps above this are treated as teleports (admin
@@ -264,6 +264,7 @@ def compute_stats(replay, extra_excluded_names=None):
     ai_kills_by_player = defaultdict(int)
     pvp_kills_by_player = defaultdict(int)  # legitimate enemy player kills (PvP scenarios)
     team_kills = []  # list of (t, killer_name, victim_name_or_None)
+    first_ai_kill = None  # (t, killer_name)
     for e in events:
         if e["type"] != "kill":
             continue
@@ -284,9 +285,12 @@ def compute_stats(replay, extra_excluded_names=None):
             pvp_kills_by_player[killer_name] += 1
         else:
             ai_kills_by_player[killer_name] += 1
+            if first_ai_kill is None or e["t"] < first_ai_kill[0]:
+                first_ai_kill = (e["t"], killer_name)
 
     return {
         "code": replay.get("code"),
+        "started_at": replay.get("startedAt") or 0,
         "first_join_t": first_join_t,
         "last_t": last_player_activity,
         "duration_ms": duration_ms,
@@ -309,6 +313,7 @@ def compute_stats(replay, extra_excluded_names=None):
         "team_kills": team_kills,
         "first_shot": first_shot,
         "first_death": first_death,
+        "first_ai_kill": first_ai_kill,
     }
 
 
@@ -344,6 +349,7 @@ def combine(stats_list):
         "names": names,
         "first_shot_global": None,    # (t, name)
         "first_death_global": None,   # (t, name)
+        "first_ai_kill_global": None, # (t, name)
     }
 
     for s in stats_list:
@@ -385,16 +391,22 @@ def combine(stats_list):
             n = s["player_names"].get(pid)
             if n and times:
                 out["death_times_per_session"].append((n, sorted(times)))
-        if s["first_shot"] is not None:
+    # "Firsts" come from the earliest replay that has one. Event `t` restarts
+    # with each recording, so comparing raw `t` across a restart-split op
+    # would let the second replay's opening minutes beat the first's.
+    for s in sorted(stats_list, key=lambda s: s["started_at"]):
+        if out["first_shot_global"] is None and s["first_shot"] is not None:
             t, pid = s["first_shot"]
             n = s["player_names"].get(pid)
-            if n and (out["first_shot_global"] is None or t < out["first_shot_global"][0]):
+            if n:
                 out["first_shot_global"] = (t, n)
-        if s["first_death"] is not None:
+        if out["first_death_global"] is None and s["first_death"] is not None:
             t, pid = s["first_death"]
             n = s["player_names"].get(pid)
-            if n and (out["first_death_global"] is None or t < out["first_death_global"][0]):
+            if n:
                 out["first_death_global"] = (t, n)
+        if out["first_ai_kill_global"] is None and s["first_ai_kill"] is not None:
+            out["first_ai_kill_global"] = s["first_ai_kill"]
     return out
 
 

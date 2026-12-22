@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { TrackType } from "livekit-server-sdk";
+import { TrackType, type RoomServiceClient } from "livekit-server-sdk";
 import { getViewer } from "@/lib/auth";
 import {
   DEBRIEF_ROOM_NAME,
@@ -10,7 +10,39 @@ import {
   parseRoomMeta,
 } from "@/lib/livekitServer";
 
-type ModerateAction = "mute" | "unmute" | "kick" | "end";
+type ModerateAction =
+  | "mute"
+  | "unmute"
+  | "kick"
+  | "end"
+  | "present"
+  | "unpresent";
+
+const ACTIONS: ModerateAction[] = [
+  "mute",
+  "unmute",
+  "kick",
+  "end",
+  "present",
+  "unpresent",
+];
+
+/**
+ * Sets or clears the presenter flag in a participant's metadata. Permissions
+ * are left alone, so a hard-muted presenter stays muted.
+ */
+async function setPresenterFlag(
+  roomService: RoomServiceClient,
+  identity: string,
+  presenter: boolean,
+): Promise<void> {
+  const p = await roomService.getParticipant(DEBRIEF_ROOM_NAME, identity);
+  const pMeta = parseParticipantMeta(p.metadata);
+  if (pMeta.presenter === presenter) return;
+  await roomService.updateParticipant(DEBRIEF_ROOM_NAME, identity, {
+    metadata: JSON.stringify({ ...pMeta, presenter }),
+  });
+}
 
 export async function POST(req: NextRequest) {
   const devMock = isDevMockDebrief();
@@ -41,7 +73,7 @@ export async function POST(req: NextRequest) {
   }
 
   const action = body.action as ModerateAction;
-  if (!["mute", "unmute", "kick", "end"].includes(action)) {
+  if (!ACTIONS.includes(action)) {
     return NextResponse.json({ error: "invalid_action" }, { status: 400 });
   }
 
@@ -87,6 +119,48 @@ export async function POST(req: NextRequest) {
       { error: "cannot_moderate_host" },
       { status: 403 },
     );
+  }
+
+  if (action === "present") {
+    if (!targetParticipant) {
+      return NextResponse.json({ error: "not_in_room" }, { status: 404 });
+    }
+    const previousId = meta.presenterId;
+    if (previousId && previousId !== targetIdentity) {
+      // The previous presenter may have left already.
+      await setPresenterFlag(roomService, previousId, false).catch(() => {});
+    }
+    meta.presenterId = targetIdentity;
+    await roomService.updateRoomMetadata(
+      DEBRIEF_ROOM_NAME,
+      JSON.stringify(meta),
+    );
+    try {
+      await setPresenterFlag(roomService, targetIdentity, true);
+    } catch {
+      // Left between the lookup and the update: nobody holds the role now.
+      meta.presenterId = undefined;
+      await roomService.updateRoomMetadata(
+        DEBRIEF_ROOM_NAME,
+        JSON.stringify(meta),
+      );
+      return NextResponse.json({ error: "not_in_room" }, { status: 404 });
+    }
+    return NextResponse.json({ ok: true });
+  }
+
+  if (action === "unpresent") {
+    if (meta.presenterId === targetIdentity) {
+      meta.presenterId = undefined;
+      await roomService.updateRoomMetadata(
+        DEBRIEF_ROOM_NAME,
+        JSON.stringify(meta),
+      );
+    }
+    if (targetParticipant) {
+      await setPresenterFlag(roomService, targetIdentity, false);
+    }
+    return NextResponse.json({ ok: true });
   }
 
   if (action === "mute") {
@@ -150,8 +224,12 @@ export async function POST(req: NextRequest) {
   }
 
   // kick
-  if (!meta.kickedIds.includes(targetIdentity)) {
-    meta.kickedIds.push(targetIdentity);
+  const wasPresenter = meta.presenterId === targetIdentity;
+  if (wasPresenter) meta.presenterId = undefined;
+  if (wasPresenter || !meta.kickedIds.includes(targetIdentity)) {
+    if (!meta.kickedIds.includes(targetIdentity)) {
+      meta.kickedIds.push(targetIdentity);
+    }
     await roomService.updateRoomMetadata(
       DEBRIEF_ROOM_NAME,
       JSON.stringify(meta),

@@ -24,7 +24,9 @@ import {
 } from "livekit-client";
 import { useT } from "@/components/LanguageProvider";
 import {
+  compareParticipants,
   moderateDebrief,
+  type DebriefPresenter,
   type DebriefSession,
   type DebriefSyncPacket,
   type DebriefSyncSender,
@@ -75,6 +77,7 @@ interface ParsedMeta {
   role: "host" | "guest";
   avatarUrl: string | null;
   hardMuted: boolean;
+  presenter: boolean;
 }
 
 interface ParticipantView {
@@ -82,6 +85,7 @@ interface ParticipantView {
   name: string;
   isLocal: boolean;
   isHost: boolean;
+  isPresenter: boolean;
   avatarUrl: string | null;
   isSpeaking: boolean;
   isMicMuted: boolean;
@@ -90,17 +94,25 @@ interface ParticipantView {
 }
 
 function parseMeta(raw: string | undefined): ParsedMeta {
-  if (!raw) return { role: "guest", avatarUrl: null, hardMuted: false };
+  if (!raw) {
+    return { role: "guest", avatarUrl: null, hardMuted: false, presenter: false };
+  }
   try {
     const p = JSON.parse(raw) as Partial<ParsedMeta>;
     return {
       role: p.role === "host" ? "host" : "guest",
       avatarUrl: typeof p.avatarUrl === "string" ? p.avatarUrl : null,
       hardMuted: Boolean(p.hardMuted),
+      presenter: Boolean(p.presenter),
     };
   } catch {
-    return { role: "guest", avatarUrl: null, hardMuted: false };
+    return { role: "guest", avatarUrl: null, hardMuted: false, presenter: false };
   }
+}
+
+/** Hosts and the presenter may drive the replay sync. */
+function canDriveSync(meta: ParsedMeta): boolean {
+  return meta.role === "host" || meta.presenter;
 }
 
 function isMicMutedFor(p: Participant): boolean {
@@ -127,6 +139,7 @@ function toView(
     name: p.name || p.identity,
     isLocal: p.isLocal,
     isHost: meta.role === "host",
+    isPresenter: meta.presenter,
     avatarUrl: meta.avatarUrl,
     isSpeaking,
     isMicMuted,
@@ -370,78 +383,53 @@ function renderChatText(text: string): ReactNode {
   });
 }
 
+const MOCK_HOST_ID = "discord:dev-admin";
+const MOCK_GUEST_ID = "guest:dev-mock";
+const MOCK_HOST_NAME = "VonScheer";
+const MOCK_GUEST_NAME = "MockGuest";
+
+/** The same room seen from the host tab or the guest tab (`&role=guest`). */
 function buildMockParticipants(
   session: DebriefSession,
   initialMicMuted: boolean,
 ): ParticipantView[] {
-  return [
+  const base = {
+    isLocal: false,
+    isHost: false,
+    isPresenter: false,
+    avatarUrl: null,
+    isSpeaking: false,
+    isMicMuted: false,
+    hardMuted: false,
+    isDeafened: false,
+  };
+  const self = {
+    ...base,
+    identity: session.identity,
+    isLocal: true,
+    isMicMuted: initialMicMuted,
+    hardMuted: session.hardMuted,
+  };
+  const list: ParticipantView[] = [
+    session.isHost
+      ? { ...self, name: MOCK_HOST_NAME, isHost: true }
+      : { ...base, identity: MOCK_HOST_ID, name: MOCK_HOST_NAME, isHost: true },
+    session.isHost
+      ? { ...base, identity: MOCK_GUEST_ID, name: MOCK_GUEST_NAME }
+      : { ...self, name: MOCK_GUEST_NAME },
+    { ...base, identity: "mock:galaxy", name: "Galaxy", isSpeaking: true },
+    { ...base, identity: "mock:alex", name: "\u0410\u043b\u0435\u043a\u0441" },
+    { ...base, identity: "mock:kestrel", name: "kestrel" },
+    { ...base, identity: "mock:sniper", name: "Sniper", hardMuted: true },
     {
-      identity: session.identity,
-      name: "Galaxy",
-      isLocal: true,
-      isHost: session.isHost,
-      avatarUrl: null,
-      isSpeaking: false,
-      isMicMuted: initialMicMuted,
-      hardMuted: session.hardMuted,
-      isDeafened: false,
-    },
-    {
-      identity: "mock:vonscheer",
-      name: "VonScheer",
-      isLocal: false,
-      isHost: !session.isHost,
-      avatarUrl: null,
-      isSpeaking: true,
-      isMicMuted: false,
-      hardMuted: false,
-      isDeafened: false,
-    },
-    {
-      identity: "mock:kestrel",
-      name: "Kestrel",
-      isLocal: false,
-      isHost: false,
-      avatarUrl: null,
-      isSpeaking: false,
-      isMicMuted: false,
-      hardMuted: false,
-      isDeafened: false,
-    },
-    {
-      identity: "mock:sniper",
-      name: "Sniper",
-      isLocal: false,
-      isHost: false,
-      avatarUrl: null,
-      isSpeaking: false,
-      isMicMuted: true,
-      hardMuted: false,
-      isDeafened: false,
-    },
-    {
-      identity: "mock:guest",
-      name: "MockGuest",
-      isLocal: false,
-      isHost: false,
-      avatarUrl: null,
-      isSpeaking: false,
-      isMicMuted: false,
-      hardMuted: true,
-      isDeafened: false,
-    },
-    {
+      ...base,
       identity: "mock:ghost",
       name: "Ghost",
-      isLocal: false,
-      isHost: false,
-      avatarUrl: null,
-      isSpeaking: false,
       isMicMuted: true,
-      hardMuted: false,
       isDeafened: true,
     },
   ];
+  return list.sort(compareParticipants);
 }
 
 const MOCK_INPUT_DEVICES = [
@@ -465,6 +453,9 @@ export function DebriefPanel({
   onReceivePlanPacket,
   onRemoteParticipantLeft,
   onParticipantsRosterChange,
+  onPresenterGranted,
+  onPresenterRevoked,
+  onPresenterHandover,
 }: {
   session: DebriefSession;
   onCopyLink: () => void;
@@ -485,6 +476,14 @@ export function DebriefPanel({
   onRemoteParticipantLeft?: (identity: string) => void;
   onParticipantsRosterChange?: (
     roster: { identity: string; isHost: boolean }[],
+  ) => void;
+  /** Someone in the room (maybe the local user) was just made presenter. */
+  onPresenterGranted?: (presenter: DebriefPresenter) => void;
+  onPresenterRevoked?: (presenter: DebriefPresenter) => void;
+  /** Steps of the local host's own assign / remove click. */
+  onPresenterHandover?: (
+    phase: "assigning" | "assign-failed" | "removed" | "remove-failed",
+    target: { identity: string; name: string },
   ) => void;
 }) {
   const { t } = useT();
@@ -514,6 +513,16 @@ export function DebriefPanel({
   const onReceivePlanPacketRef = useRef(onReceivePlanPacket);
   const onRemoteParticipantLeftRef = useRef(onRemoteParticipantLeft);
   const onParticipantsRosterChangeRef = useRef(onParticipantsRosterChange);
+  const onPresenterGrantedRef = useRef(onPresenterGranted);
+  const onPresenterRevokedRef = useRef(onPresenterRevoked);
+  const onPresenterHandoverRef = useRef(onPresenterHandover);
+  const isPresenterRef = useRef(Boolean(session.isPresenter));
+  const mockSetPresenterRef = useRef<
+    ((target: { identity: string; name: string }, present: boolean) => void) | null
+  >(null);
+  useEffect(() => {
+    isPresenterRef.current = Boolean(session.isPresenter);
+  }, [session.isPresenter]);
   useEffect(() => {
     onLeaveRef.current = onLeave;
     onSyncSenderReadyRef.current = onSyncSenderReady;
@@ -523,6 +532,9 @@ export function DebriefPanel({
     onReceivePlanPacketRef.current = onReceivePlanPacket;
     onRemoteParticipantLeftRef.current = onRemoteParticipantLeft;
     onParticipantsRosterChangeRef.current = onParticipantsRosterChange;
+    onPresenterGrantedRef.current = onPresenterGranted;
+    onPresenterRevokedRef.current = onPresenterRevoked;
+    onPresenterHandoverRef.current = onPresenterHandover;
   }, [
     onLeave,
     onSyncSenderReady,
@@ -532,6 +544,9 @@ export function DebriefPanel({
     onReceivePlanPacket,
     onRemoteParticipantLeft,
     onParticipantsRosterChange,
+    onPresenterGranted,
+    onPresenterRevoked,
+    onPresenterHandover,
   ]);
 
   const isMock = Boolean(session.mock || session.url === "mock://local");
@@ -815,12 +830,18 @@ export function DebriefPanel({
           packet: DebriefSyncPacket;
           senderIdentity: string;
           senderName: string;
-          isHost: boolean;
+          canDrive: boolean;
         }
       | {
           tabId: string;
           kind: "chat";
           packet: ChatWirePacket;
+        }
+      | {
+          tabId: string;
+          kind: "presenter";
+          target: { identity: string; name: string };
+          present: boolean;
         }
       | {
           tabId: string;
@@ -835,8 +856,8 @@ export function DebriefPanel({
         kind: "sync",
         packet,
         senderIdentity: session.identity,
-        senderName: session.isHost ? "VonScheer" : "Guest",
-        isHost: session.isHost,
+        senderName: session.isHost ? MOCK_HOST_NAME : MOCK_GUEST_NAME,
+        canDrive: session.isHost || isPresenterRef.current,
       };
       channel.postMessage(msg);
     };
@@ -855,15 +876,54 @@ export function DebriefPanel({
       } satisfies MockWireMsg);
     };
 
+    // Remote identities that may drive (host tab, presenter tab).
+    const drivers = new Set<string>();
+    const applyPresenter = (
+      target: { identity: string; name: string },
+      present: boolean,
+    ) => {
+      const isLocal = target.identity === session.identity;
+      setParticipants((prev) =>
+        prev.map((p) => ({
+          ...p,
+          isPresenter: present && p.identity === target.identity,
+        })),
+      );
+      if (!isLocal) {
+        if (present) drivers.add(target.identity);
+        else drivers.delete(target.identity);
+        onPresentHostsChangeRef.current?.(new Set(drivers));
+      }
+      const presenter: DebriefPresenter = { ...target, isLocal };
+      if (present) {
+        onPresenterGrantedRef.current?.(presenter);
+        if (!isLocal) sender.requestSync();
+      } else {
+        onPresenterRevokedRef.current?.(presenter);
+      }
+    };
+    mockSetPresenterRef.current = (target, present) => {
+      channel.postMessage({
+        tabId,
+        kind: "presenter",
+        target,
+        present,
+      } satisfies MockWireMsg);
+      applyPresenter(target, present);
+    };
+
     channel.onmessage = (ev: MessageEvent<MockWireMsg>) => {
       const msg = ev.data;
       if (!msg || msg.tabId === tabId) return;
+      if (msg.kind === "presenter") {
+        applyPresenter(msg.target, msg.present);
+        return;
+      }
       if (msg.kind === "host-presence") {
-        onPresentHostsChangeRef.current?.(
-          msg.present
-            ? new Set([msg.senderIdentity || "discord:dev-admin"])
-            : new Set(),
-        );
+        const id = msg.senderIdentity || MOCK_HOST_ID;
+        if (msg.present) drivers.add(id);
+        else drivers.delete(id);
+        onPresentHostsChangeRef.current?.(new Set(drivers));
         return;
       }
       if (msg.kind === "chat" && msg.packet) {
@@ -883,17 +943,10 @@ export function DebriefPanel({
         return;
       }
       if (msg.kind === "sync" && msg.packet && typeof msg.packet.type === "string") {
-        if (msg.packet.type === "sync-request") {
-          if (session.isHost) {
-            onReceiveSyncPacketRef.current?.(
-              msg.packet,
-              msg.senderIdentity ?? "mock",
-              msg.senderName ?? "Mock",
-            );
-          }
-          return;
+        if (msg.packet.type !== "sync-request") {
+          if (msg.canDrive !== true) return;
+          drivers.add(msg.senderIdentity);
         }
-        if (msg.isHost !== true) return;
         onReceiveSyncPacketRef.current?.(
           msg.packet,
           msg.senderIdentity ?? "mock",
@@ -915,7 +968,7 @@ export function DebriefPanel({
     chatPublishRef.current({ type: "chat-history-req" });
 
     const onBeforeUnload = () => {
-      if (session.isHost) {
+      if (session.isHost || isPresenterRef.current) {
         channel.postMessage({
           tabId,
           kind: "host-presence",
@@ -928,7 +981,8 @@ export function DebriefPanel({
 
     return () => {
       window.removeEventListener("beforeunload", onBeforeUnload);
-      if (session.isHost) {
+      mockSetPresenterRef.current = null;
+      if (session.isHost || isPresenterRef.current) {
         channel.postMessage({
           tabId,
           kind: "host-presence",
@@ -1005,10 +1059,7 @@ export function DebriefPanel({
           toView(p, remoteDeafenedRef.current.has(p.identity)),
         ),
       ];
-      list.sort((a, b) => {
-        if (a.isHost !== b.isHost) return a.isHost ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
+      list.sort(compareParticipants);
       setParticipants(list);
       const localView = list.find((p) => p.isLocal);
       if (localView) {
@@ -1031,7 +1082,7 @@ export function DebriefPanel({
       }
       const presentHosts = new Set<string>();
       for (const p of room.remoteParticipants.values()) {
-        if (parseMeta(p.metadata).role === "host") {
+        if (canDriveSync(parseMeta(p.metadata))) {
           presentHosts.add(p.identity);
         }
       }
@@ -1432,18 +1483,15 @@ export function DebriefPanel({
               new TextDecoder().decode(payload),
             ) as DebriefSyncPacket;
             if (!packet || typeof packet.type !== "string") return;
-            if (packet.type === "sync-request") {
-              if (session.isHost) {
-                onReceiveSyncPacketRef.current?.(
-                  packet,
-                  participant.identity,
-                  participant.name || participant.identity,
-                );
-              }
+            // Security: only accept state/camera/pointer packets from a host
+            // or the presenter. Anyone may ask for a snapshot (the page
+            // answers only while it is driving).
+            if (
+              packet.type !== "sync-request" &&
+              !canDriveSync(parseMeta(participant.metadata))
+            ) {
               return;
             }
-            // Security: only accept state/camera/pointer packets from a host.
-            if (parseMeta(participant.metadata).role !== "host") return;
             onReceiveSyncPacketRef.current?.(
               packet,
               participant.identity,
@@ -1495,7 +1543,38 @@ export function DebriefPanel({
         syncLocalVad();
       })
       .on(RoomEvent.ActiveSpeakersChanged, syncSnapshot)
-      .on(RoomEvent.ParticipantMetadataChanged, syncSnapshot)
+      .on(RoomEvent.ParticipantMetadataChanged, (prevRaw, participant) => {
+        syncSnapshot();
+        // No previous metadata = the initial fill on join, not a role change.
+        if (cancelled || isPlanRoom || !prevRaw) return;
+        const was = parseMeta(prevRaw).presenter;
+        const is = parseMeta(participant.metadata).presenter;
+        if (was === is) return;
+        const presenter: DebriefPresenter = {
+          identity: participant.identity,
+          name: participant.name || participant.identity,
+          isLocal: participant.isLocal,
+        };
+        if (!is) {
+          onPresenterRevokedRef.current?.(presenter);
+          return;
+        }
+        onPresenterGrantedRef.current?.(presenter);
+        // Their first sync packet can arrive before this role change does and
+        // is dropped then, so ask for the current state.
+        if (!participant.isLocal) {
+          room.localParticipant
+            .publishData(
+              new TextEncoder().encode(JSON.stringify({ type: "sync-request" })),
+              {
+                reliable: true,
+                topic: "debrief-sync",
+                destinationIdentities: [participant.identity],
+              },
+            )
+            .catch(() => {});
+        }
+      })
       .on(RoomEvent.ParticipantPermissionsChanged, (prev, participant) => {
         if (participant.isLocal) {
           const prevCanPub = prev?.canPublish ?? true;
@@ -1587,7 +1666,8 @@ export function DebriefPanel({
               sendPacket({ type: "sync-camera", camera }, reliable),
             sendPointer: (pointer, reliable) =>
               sendPacket({ type: "sync-pointer", pointer }, reliable),
-            requestSync: () => sendPacket({ type: "sync-request" }, true),
+            requestSync: (destinationIdentities) =>
+              sendPacket({ type: "sync-request" }, true, destinationIdentities),
           };
           onSyncSenderReadyRef.current?.(sender);
           sender.requestSync();
@@ -2061,6 +2141,33 @@ export function DebriefPanel({
     }
   }
 
+  async function handleSetPresenter(
+    target: { identity: string; name: string },
+    present: boolean,
+  ) {
+    if (!session.isHost || isPlanRoom || busyIdentity) return;
+    // Stop driving before the role changes hands, so a heartbeat already on
+    // its way can't take the replay back from the new presenter.
+    if (present) onPresenterHandover?.("assigning", target);
+    if (isMock) {
+      mockSetPresenterRef.current?.(target, present);
+      if (!present) onPresenterHandover?.("removed", target);
+      return;
+    }
+    setBusyIdentity(target.identity);
+    try {
+      await moderateDebrief(present ? "present" : "unpresent", target.identity);
+      if (!present) onPresenterHandoverRef.current?.("removed", target);
+    } catch {
+      onPresenterHandoverRef.current?.(
+        present ? "assign-failed" : "remove-failed",
+        target,
+      );
+    } finally {
+      setBusyIdentity(null);
+    }
+  }
+
   function handleVolumeChange(identity: string, value: number) {
     const clamped = Math.max(0, Math.min(1, value));
     setVolumes((prev) => {
@@ -2292,6 +2399,11 @@ export function DebriefPanel({
                       {t("debrief.panel.hostBadge")}
                     </div>
                   )}
+                  {p.isPresenter && !p.isHost && (
+                    <div className="text-[10px] leading-[13px] text-[#f4db50]">
+                      {t("debrief.panel.presenterBadge")}
+                    </div>
+                  )}
                 </button>
 
                 {/* Talking / muted / deafened status icons */}
@@ -2367,6 +2479,29 @@ export function DebriefPanel({
                       {Math.round(displayVol * 100)}%
                     </span>
                   </div>
+
+                  {session.isHost && !p.isHost && !isPlanRoom && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        handleSetPresenter(
+                          { identity: p.identity, name: p.name },
+                          !p.isPresenter,
+                        )
+                      }
+                      title={t("debrief.panel.presenterHint")}
+                      className={`w-full h-[28px] rounded-[6px] text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                        p.isPresenter
+                          ? "bg-[#2e3439] text-white/85 hover:bg-[#3a4249] hover:text-white"
+                          : "bg-[#f4db50] text-[#202427] hover:bg-[#f9e278]"
+                      }`}
+                    >
+                      {p.isPresenter
+                        ? t("debrief.panel.removePresenter")
+                        : t("debrief.panel.makePresenter")}
+                    </button>
+                  )}
 
                   {session.isHost && !p.isHost ? (
                     <div className="flex items-center gap-1.5">

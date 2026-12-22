@@ -35,7 +35,9 @@ export async function POST(req: NextRequest) {
         url: "mock://local",
         token: "mock",
         identity: viewer ? `discord:${viewer.discordId}` : "guest:dev",
+        name: viewer?.displayName ?? "Guest",
         isHost: Boolean(viewer?.canHost),
+        isPresenter: false,
         hardMuted: false,
         hasOtherHost: false,
         mock: true,
@@ -121,11 +123,14 @@ export async function POST(req: NextRequest) {
   }
 
   const hardMuted = !isHost && meta.mutedIds.includes(identity);
-  const hasOtherHost = participants.some(
-    (p) =>
-      p.identity !== identity &&
-      parseParticipantMeta(p.metadata).role === "host",
-  );
+  const isPresenter = !isHost && meta.presenterId === identity;
+  // A presenter counts too: a host who joins mid-presentation must not start
+  // syncing on their own and take the replay away.
+  const hasOtherHost = participants.some((p) => {
+    if (p.identity === identity) return false;
+    const pMeta = parseParticipantMeta(p.metadata);
+    return pMeta.role === "host" || pMeta.presenter;
+  });
   const token = await createDebriefToken({
     roomName: DEBRIEF_ROOM_NAME,
     identity,
@@ -133,6 +138,7 @@ export async function POST(req: NextRequest) {
     isHost,
     avatarUrl,
     hardMuted,
+    isPresenter,
   });
 
   void logVoiceEvent({
@@ -151,7 +157,9 @@ export async function POST(req: NextRequest) {
       url: getPublicLiveKitUrl(),
       token,
       identity,
+      name,
       isHost,
+      isPresenter,
       hardMuted,
       hasOtherHost,
     },

@@ -19,12 +19,16 @@ export interface DebriefRoomMeta {
   creatorId?: string;
   kickedIds: string[];
   mutedIds: string[];
+  /** Debrief only: who currently holds the presenter role. */
+  presenterId?: string;
 }
 
 export interface DebriefParticipantMeta {
   role: "host" | "guest";
   avatarUrl: string | null;
   hardMuted: boolean;
+  /** May drive the replay sync; carries no moderation rights. */
+  presenter: boolean;
 }
 
 export function isLiveKitConfigured(): boolean {
@@ -74,6 +78,10 @@ export function parseRoomMeta(raw: string | undefined): DebriefRoomMeta {
       mutedIds: Array.isArray(parsed.mutedIds)
         ? parsed.mutedIds.map(String)
         : [],
+      presenterId:
+        typeof parsed.presenterId === "string" && parsed.presenterId
+          ? parsed.presenterId
+          : undefined,
     };
   } catch {
     return {
@@ -88,7 +96,7 @@ export function parseParticipantMeta(
   raw: string | undefined,
 ): DebriefParticipantMeta {
   if (!raw) {
-    return { role: "guest", avatarUrl: null, hardMuted: false };
+    return { role: "guest", avatarUrl: null, hardMuted: false, presenter: false };
   }
   try {
     const parsed = JSON.parse(raw) as Partial<DebriefParticipantMeta>;
@@ -96,9 +104,10 @@ export function parseParticipantMeta(
       role: parsed.role === "host" ? "host" : "guest",
       avatarUrl: typeof parsed.avatarUrl === "string" ? parsed.avatarUrl : null,
       hardMuted: Boolean(parsed.hardMuted),
+      presenter: Boolean(parsed.presenter),
     };
   } catch {
-    return { role: "guest", avatarUrl: null, hardMuted: false };
+    return { role: "guest", avatarUrl: null, hardMuted: false, presenter: false };
   }
 }
 
@@ -109,6 +118,7 @@ export async function createDebriefToken(opts: {
   isHost: boolean;
   avatarUrl: string | null;
   hardMuted: boolean;
+  isPresenter?: boolean;
 }): Promise<string> {
   const apiKey = process.env.LIVEKIT_API_KEY;
   const apiSecret = process.env.LIVEKIT_API_SECRET;
@@ -120,6 +130,7 @@ export async function createDebriefToken(opts: {
     role: opts.isHost ? "host" : "guest",
     avatarUrl: opts.avatarUrl,
     hardMuted: opts.hardMuted,
+    presenter: Boolean(opts.isPresenter),
   };
 
   const at = new AccessToken(apiKey, apiSecret, {

@@ -92,6 +92,7 @@ import {
   joinDebriefRoom,
   type DebriefCameraState,
   type DebriefPointer,
+  type DebriefPresenter,
   type DebriefSession,
   type DebriefSyncPacket,
   type DebriefSyncSender,
@@ -581,11 +582,20 @@ export default function Page() {
   const [debriefPointer, setDebriefPointer] = useState<DebriefPointer | null>(null);
   const [planPointers, setPlanPointers] = useState<Record<string, MapPointer>>({});
 
+  // Hosts, plus the one participant a host made presenter. Moderation (mute,
+  // kick, end, replay unlock) stays with hosts: check `isHost` for those.
+  const canDriveSync = Boolean(
+    debriefSession &&
+      debriefSession.kind !== "plan" &&
+      (debriefSession.isHost || debriefSession.isPresenter),
+  );
+  // Just made presenter: take control as soon as this tab is ready to drive.
+  const [presenterTakeoverPending, setPresenterTakeoverPending] = useState(false);
+
   const isSyncDriver = Boolean(
-    debriefSession?.kind !== "plan" &&
-      debriefSession?.isHost &&
+    canDriveSync &&
       debriefSyncEnabled &&
-      debriefSyncDriverId === debriefSession.identity,
+      debriefSyncDriverId === debriefSession?.identity,
   );
   const isSyncDriverRef = useRef(isSyncDriver);
   isSyncDriverRef.current = isSyncDriver;
@@ -730,6 +740,7 @@ export default function Page() {
       setPlanPointers({});
 
       setDebriefSession(null);
+      setPresenterTakeoverPending(false);
       setDebriefSyncEnabled(false);
       setDebriefSyncDriverId(null);
       debriefSyncDriverIdRef.current = null;
@@ -2477,11 +2488,14 @@ export default function Page() {
     return api?.getView() ?? null;
   }, []);
 
+  const debriefDisplayName =
+    debriefSession?.name ?? debriefViewer?.displayName ?? "Admin";
+
   const buildSyncSnapshot = useCallback(
     (enabledOverride?: boolean, timeOverride?: number): DebriefSyncState => ({
       syncEnabled: enabledOverride ?? debriefSyncEnabled,
       hostIdentity: debriefSession?.identity ?? "",
-      hostName: debriefViewer?.displayName ?? "Admin",
+      hostName: debriefDisplayName,
       mode,
       replayCode: replay?.code ?? null,
       playing: playbackPlaying,
@@ -2500,7 +2514,7 @@ export default function Page() {
     [
       debriefSyncEnabled,
       debriefSession,
-      debriefViewer,
+      debriefDisplayName,
       mode,
       replay,
       playbackPlaying,
@@ -2521,20 +2535,114 @@ export default function Page() {
 
   function handleToggleDebriefSync(next: boolean) {
     if (next && mode !== "replay") return;
+    setPresenterTakeoverPending(false);
     setConfirmTakeControl(false);
     setDebriefSyncEnabled(next);
     if (next) {
       const id = debriefSession?.identity ?? null;
       setDebriefSyncDriverId(id);
       debriefSyncDriverIdRef.current = id;
-      setDebriefSyncHostName(debriefViewer?.displayName ?? "Admin");
+      setDebriefSyncHostName(debriefDisplayName);
     } else {
       setDebriefSyncDriverId(null);
       debriefSyncDriverIdRef.current = null;
       setDebriefPointer(null);
     }
-    syncSenderRef.current?.sendState(buildSyncSnapshot(next));
+    syncSenderRef.current?.sendState({
+      ...buildSyncSnapshot(next),
+      ...(next ? { takeover: true } : {}),
+    });
   }
+  const handleToggleDebriefSyncRef = useRef(handleToggleDebriefSync);
+  handleToggleDebriefSyncRef.current = handleToggleDebriefSync;
+
+  // ----- Presenter role (assigned by a host in DebriefPanel) -----
+
+  /** Stop driving in favour of the new presenter, without switching sync off. */
+  function yieldSyncTo(target: { identity: string; name: string }) {
+    if (!isSyncDriverRef.current) return;
+    syncSenderRef.current?.sendPointer(null, true);
+    setDebriefPointer(null);
+    setConfirmTakeControl(false);
+    setDebriefSyncDriverId(target.identity);
+    debriefSyncDriverIdRef.current = target.identity;
+    setDebriefSyncHostName(target.name);
+  }
+
+  function handlePresenterGranted(presenter: DebriefPresenter) {
+    if (!presenter.isLocal) {
+      yieldSyncTo(presenter);
+      return;
+    }
+    setDebriefSession((s) => (s ? { ...s, isPresenter: true } : s));
+    setPresenterTakeoverPending(mode === "replay");
+    showDebriefToast(t("debrief.toast.presenterGranted"));
+  }
+
+  function handlePresenterRevoked(presenter: DebriefPresenter) {
+    if (!presenter.isLocal) return;
+    setDebriefSession((s) => (s ? { ...s, isPresenter: false } : s));
+    setPresenterTakeoverPending(false);
+    showDebriefToast(t("debrief.toast.presenterRevoked"));
+    // Stop driving. The host who removed the role takes over; if their packet
+    // got here first, the driver is already someone else.
+    if (debriefSyncDriverIdRef.current === presenter.identity) {
+      setDebriefSyncEnabled(false);
+      setDebriefSyncDriverId(null);
+      debriefSyncDriverIdRef.current = null;
+      setConfirmTakeControl(false);
+      setDebriefPointer(null);
+    }
+  }
+
+  const presenterYieldedRef = useRef(false);
+  function handlePresenterHandover(
+    phase: "assigning" | "assign-failed" | "removed" | "remove-failed",
+    target: { identity: string; name: string },
+  ) {
+    if (phase === "assigning") {
+      presenterYieldedRef.current = isSyncDriverRef.current;
+      yieldSyncTo(target);
+      return;
+    }
+    const targetIsDriver = debriefSyncDriverIdRef.current === target.identity;
+    if (phase === "assign-failed") {
+      showDebriefToast(t("debrief.toast.presenterFailed"));
+      if (presenterYieldedRef.current && targetIsDriver) {
+        handleToggleDebriefSync(true);
+      }
+      return;
+    }
+    if (phase === "remove-failed") {
+      showDebriefToast(t("debrief.toast.presenterFailed"));
+      return;
+    }
+    if (targetIsDriver) handleToggleDebriefSync(true);
+  }
+
+  // Take control once this tab can drive: the room's replay is loaded and the
+  // tab is on screen (a hidden tab's playback clock stands still).
+  useEffect(() => {
+    if (!presenterTakeoverPending || mode !== "replay") return;
+    if (!replay || replayLoading) return;
+    let timer: number | null = null;
+    const tryTake = () => {
+      if (document.visibilityState !== "visible" || timer !== null) return;
+      // Deferred so a replay that has just loaded is at the synced time first.
+      timer = window.setTimeout(() => {
+        timer = null;
+        const roomCode = pendingSyncStateRef.current?.replayCode;
+        if (roomCode && roomCode !== replay.code) return;
+        handleToggleDebriefSyncRef.current(true);
+      }, 100);
+    };
+    tryTake();
+    document.addEventListener("visibilitychange", tryTake);
+    return () => {
+      document.removeEventListener("visibilitychange", tryTake);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [presenterTakeoverPending, mode, replay, replayLoading]);
 
   function handleMapCameraChange(cam: DebriefCameraState, final: boolean) {
     if (!isSyncDriver) return;
@@ -2641,6 +2749,8 @@ export default function Page() {
       if (packet.type === "sync-state") {
         const prevDriverId = debriefSyncDriverIdRef.current;
         if (packet.state.syncEnabled) {
+          // Someone took control before this tab was ready to.
+          if (packet.state.takeover) setPresenterTakeoverPending(false);
           if (prevDriverId && prevDriverId !== senderIdentity) {
             showDebriefToastRef.current(
               tRef.current("debrief.sync.toastHostChanged", {
@@ -2701,6 +2811,8 @@ export default function Page() {
       ) {
         hostDropTimerRef.current = window.setTimeout(() => {
           hostDropTimerRef.current = null;
+          // Someone else took over while we waited: their sync stays on.
+          if (debriefSyncDriverIdRef.current !== driverId) return;
           setDebriefSyncEnabled(false);
           setDebriefSyncDriverId(null);
           debriefSyncDriverIdRef.current = null;
@@ -2887,16 +2999,18 @@ export default function Page() {
   // A replay of a session still being played is locked for the public
   // (lib/replayLock.ts). The host driving a debrief lifts the lock so the
   // followers can load it; harmless for a replay that isn't locked.
+  // Hosts only: a presenter has no right to unlock.
   const unlockedReplayRef = useRef<string | null>(null);
+  const isDebriefHost = Boolean(debriefSession?.isHost);
   useEffect(() => {
     const code = replay?.code;
-    if (!isSyncDriver || mode !== "replay" || !code) return;
+    if (!isDebriefHost || !isSyncDriver || mode !== "replay" || !code) return;
     if (unlockedReplayRef.current === code) return;
     unlockedReplayRef.current = code;
     void fetch(`/api/replays/${encodeURIComponent(code)}/unlock`, {
       method: "POST",
     }).catch(() => {});
-  }, [isSyncDriver, mode, replay?.code]);
+  }, [isDebriefHost, isSyncDriver, mode, replay?.code]);
 
   // Broadcast discrete state changes from host whenever sync is active.
   useEffect(() => {
@@ -2926,7 +3040,7 @@ export default function Page() {
     return () => window.clearInterval(id);
   }, [isSyncDriver, playbackPlaying]);
 
-  // Track Ctrl key for live map pointer (Debrief host or any Plan Together participant).
+  // Track Ctrl key for live map pointer (whoever drives the Debrief sync or any Plan Together participant).
   const canCtrlPoint =
     isSyncDriver || (debriefSession?.kind === "plan" && mode === "plan");
   useEffect(() => {
@@ -3084,6 +3198,7 @@ export default function Page() {
           url: "mock://local",
           token: "mock",
           identity: isGuestMock ? "guest:dev-mock" : "discord:dev-admin",
+          name: isGuestMock ? "MockGuest" : "VonScheer",
           isHost: !isGuestMock,
           hardMuted: false,
           mock: true,
@@ -4603,8 +4718,7 @@ export default function Page() {
 
         {/* Sync status / host toggle — sits right above whichever control panel
             is active on desktop. */}
-        {debriefSession?.kind !== "plan" &&
-          debriefSession?.isHost &&
+        {canDriveSync &&
           mode === "replay" &&
           (debriefSyncEnabled && !isSyncDriver ? (
             <div className="hidden md:flex pointer-events-auto bg-[#202427] border border-[#f4db50]/40 rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] flex-col gap-2.5 shrink-0">
@@ -4617,7 +4731,9 @@ export default function Page() {
                     })}
                   </div>
                   <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
-                    {t("debrief.sync.bannerBody")}
+                    {t("debrief.sync.bannerBody", {
+                      host: debriefSyncHostName || "Admin",
+                    })}
                   </div>
                 </div>
               </div>
@@ -4693,7 +4809,7 @@ export default function Page() {
             </div>
           ))}
 
-        {isSyncedFollower && !debriefSession?.isHost && (
+        {isSyncedFollower && !canDriveSync && (
           <div className="hidden md:flex pointer-events-auto bg-[#202427] border border-[#f4db50]/40 rounded-[12px] px-4 py-3 shadow-[0px_12px_24px_rgba(0,0,0,0.4)] items-start gap-2.5 shrink-0">
             <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1.5 shrink-0" />
             <div className="min-w-0 flex-1">
@@ -4703,7 +4819,9 @@ export default function Page() {
                 })}
               </div>
               <div className="text-[11px] leading-[15px] text-white/60 mt-0.5">
-                {t("debrief.sync.bannerBody")}
+                {t("debrief.sync.bannerBody", {
+                      host: debriefSyncHostName || "Admin",
+                    })}
               </div>
             </div>
           </div>
@@ -4855,8 +4973,7 @@ export default function Page() {
               willChange: "transform",
             }}
           >
-            {debriefSession?.kind !== "plan" &&
-              debriefSession?.isHost &&
+            {canDriveSync &&
               mode === "replay" &&
               (debriefSyncEnabled && !isSyncDriver ? (
                 <div className="rounded-[8px] bg-[#14181a] border border-[#f4db50]/40 px-3 py-2 flex flex-col gap-2">
@@ -4869,7 +4986,9 @@ export default function Page() {
                         })}
                       </div>
                       <div className="text-[11px] text-white/60">
-                        {t("debrief.sync.bannerBody")}
+                        {t("debrief.sync.bannerBody", {
+                      host: debriefSyncHostName || "Admin",
+                    })}
                       </div>
                     </div>
                   </div>
@@ -4939,7 +5058,7 @@ export default function Page() {
                   />
                 </div>
               ))}
-            {isSyncedFollower && !debriefSession?.isHost && (
+            {isSyncedFollower && !canDriveSync && (
               <div className="rounded-[8px] bg-[#14181a] border border-[#f4db50]/40 px-3 py-2 flex items-start gap-2">
                 <span className="w-2 h-2 rounded-full bg-[#f4db50] animate-pulse mt-1 shrink-0" />
                 <div className="min-w-0 flex-1">
@@ -4949,7 +5068,9 @@ export default function Page() {
                     })}
                   </div>
                   <div className="text-[11px] text-white/60">
-                    {t("debrief.sync.bannerBody")}
+                    {t("debrief.sync.bannerBody", {
+                      host: debriefSyncHostName || "Admin",
+                    })}
                   </div>
                 </div>
               </div>
@@ -5056,6 +5177,9 @@ export default function Page() {
           onReceivePlanPacket={handleReceivePlanPacket}
           onRemoteParticipantLeft={handleRemoteParticipantLeft}
           onParticipantsRosterChange={handleParticipantsRosterChange}
+          onPresenterGranted={handlePresenterGranted}
+          onPresenterRevoked={handlePresenterRevoked}
+          onPresenterHandover={handlePresenterHandover}
         />
       )}
 
