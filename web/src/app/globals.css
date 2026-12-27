@@ -303,3 +303,32 @@ body {
     cursor: not-allowed;
   }
 }
+
+/* Opfor PL: a report pops up over its group, stays five seconds and fades.
+ * The animation is the timer (its end removes the bubble), so it has to run
+ * with reduced motion too, only without the movement. */
+@keyframes opfor-bubble {
+  0% { opacity: 0; transform: translateY(6px); }
+  4% { opacity: 1; transform: none; }
+  90% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes opfor-bubble-still {
+  0%, 90% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes opfor-drain {
+  to { stroke-dashoffset: 69.1; }
+}
+.opfor-bubble { animation: opfor-bubble 5s linear both; }
+.opfor-drain { animation: opfor-drain 5s linear both; }
+.opfor-pair:hover :is(.opfor-bubble, .opfor-drain),
+.opfor-pair:focus-within :is(.opfor-bubble, .opfor-drain) { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .opfor-bubble { animation-name: opfor-bubble-still; }
+}
+/* The radio log has no panel behind it: lines fade out at its upper edge. */
+.opfor-log-fade {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 30px);
+  scrollbar-width: none;
+}

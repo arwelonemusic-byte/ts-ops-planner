@@ -1,0 +1,244 @@
+import type { GroupType, OpforData, OpforEntry, OpforMark, Roe, TaskKind } from "@/lib/opforTypes";
+import { TASK_KINDS } from "@/lib/opforTypes";
+
+// What the Opfor PL knows, derived from the session log. Pure, so the map,
+// the group list and a later debrief all read the same picture.
+//
+// Nothing here may sound like the truth: a position is where a leader said
+// he was, a strength is what he claimed, and silence stays silence.
+
+export type OrderState =
+  | "sent" // no answer yet
+  | "acked"
+  | "refused"
+  | "done"
+  | "failed" // cannot get there
+  | "replaced"; // a newer order for the same group
+
+export type TroubleKind = "contact" | "casualty" | "fire" | "arty";
+
+export interface OpforOrder {
+  seq: number;
+  at: number;
+  kind: TaskKind;
+  data: OpforData;
+  state: OrderState;
+}
+
+export interface OpforGroup {
+  gid: number;
+  garrison: boolean;
+  c: number;
+  p: number;
+  s: number;
+  place: string | null;
+  vehicle: boolean;
+  /** Decides the NATO symbol. */
+  type: GroupType;
+  men: number | null;
+  menAtStart: number | null;
+  pos: { x: number; z: number; at: number } | null;
+  /** Last time he was heard at all. */
+  heardAt: number;
+  /** Last contact, casualty or fire report, and which of them it was. */
+  troubleAt: number | null;
+  trouble: TroubleKind | null;
+  /** The ROE he confirmed. */
+  roe: Roe;
+  /** Ordered but not confirmed yet. */
+  roePending: Roe | null;
+  /** Latest movement order, if any. */
+  order: OpforOrder | null;
+  /** Oldest check-in or SITREP request he hasn't answered. */
+  unansweredSince: number | null;
+  /** Taken away from the PL by a Game Master. */
+  gone: boolean;
+  /** Marked as lost by the PL. A later report brings him back. */
+  lost: boolean;
+}
+
+export interface OpforContact {
+  key: string;
+  gid: number;
+  type: string;
+  count: number | null;
+  x: number;
+  z: number;
+  err: number;
+  at: number;
+  dismissed: boolean;
+}
+
+export interface OpforPicture {
+  groups: OpforGroup[];
+  contacts: OpforContact[];
+  byId: Map<number, OpforGroup>;
+  /** Order seq → state, for the log. */
+  orderStates: Map<number, OrderState>;
+  /** The game closed the net (/opforpl off). */
+  closed: boolean;
+  /** Groups went back to their own tasks after the PL was away too long. */
+  released: boolean;
+}
+
+const isTask = (k: string): k is TaskKind => (TASK_KINDS as readonly string[]).includes(k);
+const TROUBLE = new Set(["contact", "casualty", "fire", "arty"]);
+/** Lines that must not be overlooked in the log and on the map. */
+export const isHot = (kind: string) => TROUBLE.has(kind) || kind === "leader";
+/** Trouble shows on the map and in the lists this long after the report. */
+const TROUBLE_MS = 2 * 60_000;
+/** Silence after a radio check that is worth pointing out. */
+const UNANSWERED_MS = 3 * 60_000;
+
+/** What he is in right now as far as anybody knows, null when nothing or too long ago. */
+export function troubleNow(g: OpforGroup, now: number): TroubleKind | null {
+  return !g.lost && !g.gone && g.troubleAt !== null && now - g.troubleAt < TROUBLE_MS ? g.trouble : null;
+}
+
+/** Minutes without an answer to a radio check or SITREP request, null while it is too early to say. */
+export function silentMinutes(g: OpforGroup, now: number): number | null {
+  if (g.lost || g.gone || g.unansweredSince === null) return null;
+  const ms = now - g.unansweredSince;
+  return ms >= UNANSWERED_MS ? Math.floor(ms / 60_000) : null;
+}
+
+export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPicture {
+  const byId = new Map<number, OpforGroup>();
+  const contacts = new Map<string, OpforContact>();
+  const orderStates = new Map<number, OrderState>();
+  const asked = new Map<number, Map<number, number>>(); // gid → request seq → at
+  let closed = false;
+  let released = false;
+
+  const setOrder = (g: OpforGroup | undefined, seq: number | null, next: OrderState) => {
+    if (seq === null) return;
+    const now = orderStates.get(seq);
+    if (now === undefined || now === "replaced") return;
+    orderStates.set(seq, next);
+    if (g?.order?.seq === seq) g.order = { ...g.order, state: next };
+  };
+
+  for (const e of log) {
+    const g = byId.get(e.gid);
+
+    if (e.dir === "sys") {
+      if (e.kind === "closed") closed = true;
+      if (e.kind === "released") released = true;
+      if (e.kind === "retaken") released = false;
+      if (e.kind === "gone" && g) g.gone = true;
+      continue;
+    }
+
+    if (e.dir === "pl") {
+      orderStates.set(e.seq, "sent");
+      if (!g) continue;
+      if (isTask(e.kind)) {
+        if (g.order && (g.order.state === "sent" || g.order.state === "acked")) {
+          orderStates.set(g.order.seq, "replaced");
+        }
+        g.order = { seq: e.seq, at: e.at, kind: e.kind, data: e.data, state: "sent" };
+      } else if (e.kind === "sitrep" || e.kind === "checkin") {
+        let m = asked.get(e.gid);
+        if (!m) asked.set(e.gid, (m = new Map()));
+        m.set(e.seq, e.at);
+      } else if (e.kind === "roe") {
+        g.roePending = (e.data.roe as Roe) ?? null;
+      }
+      continue;
+    }
+
+    closed = false; // reports are coming in again after a new /opforpl
+    const d = e.data;
+    let who = g;
+    if (e.kind === "join") {
+      who = {
+        gid: e.gid,
+        garrison: d.gk === "garrison",
+        c: d.c ?? 2,
+        p: d.p ?? 1,
+        s: d.s ?? e.gid,
+        place: d.place ?? null,
+        vehicle: d.veh === 1,
+        type: (d.gt as GroupType) ?? (d.veh === 1 ? "veh" : "inf"),
+        men: d.n ?? null,
+        menAtStart: d.n ?? null,
+        pos: null,
+        heardAt: e.at,
+        troubleAt: null,
+        trouble: null,
+        roe: "green",
+        roePending: null,
+        order: null,
+        unansweredSince: null,
+        gone: false,
+        lost: false,
+      };
+      byId.set(e.gid, who);
+    }
+    if (!who) continue; // a report from somebody who never introduced himself
+
+    who.heardAt = e.at;
+    if (d.px !== undefined && d.pz !== undefined) who.pos = { x: d.px, z: d.pz, at: e.at };
+    if (d.n !== undefined) who.men = d.n;
+    if (d.veh !== undefined) {
+      who.vehicle = d.veh === 1;
+      if (who.type === "inf" || who.type === "veh") who.type = who.vehicle ? "veh" : "inf";
+    }
+    if (d.roe) {
+      who.roe = d.roe as Roe;
+      if (who.roePending === who.roe) who.roePending = null;
+    }
+    if (TROUBLE.has(e.kind)) {
+      who.troubleAt = e.at;
+      who.trouble = e.kind as TroubleKind;
+    }
+    // Anything he says answers "are you still there?"
+    asked.delete(e.gid);
+
+    if (e.kind === "ack" || e.kind === "sitrep" || e.kind === "checkin") {
+      setOrder(who, e.re, "acked");
+    } else if (e.kind === "refuse") setOrder(who, e.re, "refused");
+    else if (e.kind === "arrived" || e.kind === "clear") setOrder(who, e.re, "done");
+    else if (e.kind === "stuck") setOrder(who, e.re, "failed");
+    else if (e.kind === "contact" && d.x !== undefined && d.z !== undefined) {
+      const key = `c:${e.gid}:${d.cid ?? 0}`;
+      contacts.set(key, {
+        key,
+        gid: e.gid,
+        type: d.ct ?? "inf",
+        count: d.cn ?? null,
+        x: d.x,
+        z: d.z,
+        err: d.err ?? 0,
+        at: e.at,
+        dismissed: false,
+      });
+    }
+  }
+
+  for (const [gid, m] of asked) {
+    const g = byId.get(gid);
+    if (g && m.size > 0) g.unansweredSince = Math.min(...m.values());
+  }
+  // A mark counts until the next report: a town written off that answers
+  // again has to come back on the map.
+  for (const m of marks) {
+    if (m.key.startsWith("g:")) {
+      const g = byId.get(Number(m.key.slice(2)));
+      if (g && m.at >= g.heardAt) g.lost = true;
+    } else {
+      const c = contacts.get(m.key);
+      if (c && m.at >= c.at) c.dismissed = true;
+    }
+  }
+
+  const groups = [...byId.values()].sort(
+    (a, b) => Number(a.garrison) - Number(b.garrison) || a.c - b.c || a.p - b.p || a.s - b.s || a.gid - b.gid,
+  );
+  return { groups, contacts: [...contacts.values()], byId, orderStates, closed, released };
+}
+
+/** 1 = just heard, falling to `floor` after `fullMs`. */
+export function fade(ageMs: number, fullMs: number, floor: number): number {
+  return Math.max(floor, 1 - (Math.max(0, ageMs) / fullMs) * (1 - floor));
+}

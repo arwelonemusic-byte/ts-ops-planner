@@ -41,8 +41,8 @@ export function middleware(req: NextRequest) {
 
 export const config = {
   // Only the game server's endpoints flow through the auth gate: the replay
-  // recorder and the Platoon Net poll. The admin-only replay unlock is a POST
+  // recorder and the Platoon Net / Opfor PL polls. The admin-only replay unlock is a POST
   // under /api/replays too, so it is exempted in the function above. Pages,
   // plan routes, and static assets are fully public.
-  matcher: ["/api/replays", "/api/replays/:path*", "/api/pl/:code/sync"],
+  matcher: ["/api/replays", "/api/replays/:path*", "/api/pl/:code/sync", "/api/opfor/:code/sync"],
 };

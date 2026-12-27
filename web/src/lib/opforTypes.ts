@@ -1,0 +1,114 @@
+// Opfor PL shapes shared by the server store (lib/opforNet.ts) and the
+// browser. No server-only imports here.
+//
+// A human commands the enemy AI groups from the browser. The game server
+// decides what a group leader noticed, when he reports it and how wrong he
+// is; the web only ever receives those reports, never the true state.
+
+/** Orders move a group or change what it does; requests only want an answer. */
+export const TASK_KINDS = ["move", "defend", "sd", "withdraw", "resume"] as const;
+export const ORDER_KINDS = [...TASK_KINDS, "roe", "sitrep", "checkin"] as const;
+export type OrderKind = (typeof ORDER_KINDS)[number];
+export type TaskKind = (typeof TASK_KINDS)[number];
+
+export const ROES = ["green", "yellow", "red"] as const;
+export type Roe = (typeof ROES)[number];
+
+/** What kind of group it is, for its NATO symbol. */
+export const GROUP_TYPES = ["inf", "rec", "at", "mor", "veh", "arm"] as const;
+export type GroupType = (typeof GROUP_TYPES)[number];
+
+export const DEFEND_RADIUS = { min: 20, max: 150, default: 50 } as const;
+
+/** Lines a group or garrison leader sends. */
+export const REPORT_KINDS = [
+  "join", // first report: who and where they are
+  "ack", // order understood (re = order)
+  "refuse", // order refused (re, reason)
+  "arrived", // reached the ordered point (re)
+  "stuck", // cannot get there (re)
+  "clear", // search finished without contact (re)
+  "contact", // enemy seen (cid = the leader's own number for this contact)
+  "casualty",
+  "fire", // under fire
+  "arty", // under artillery fire
+  "sitrep", // answer to a SITREP request (re)
+  "checkin", // answer to a check-in (re)
+  "leader", // a new leader took over
+] as const;
+/** Lines from the game itself, not from a soldier. */
+export const SYS_KINDS = ["gone", "released", "retaken", "closed"] as const;
+
+export type ReportKind = (typeof REPORT_KINDS)[number];
+export type SysKind = (typeof SYS_KINDS)[number];
+
+/**
+ * Report values. Flat on purpose: the game writes the JSON by hand.
+ * Everything here is what the leader SAID, not what is true.
+ */
+export interface OpforData {
+  /** join: "group" | "garrison" */
+  gk?: string;
+  /** join: kind of group (GROUP_TYPES), infantry or motorized when missing */
+  gt?: string;
+  /** join: callsign as company, platoon, squad (1-based) */
+  c?: number;
+  p?: number;
+  s?: number;
+  /** Place: a game string key ("#AR-MapLocation_Provins") or plain text */
+  place?: string;
+  /** join / sitrep: travels in a vehicle */
+  veh?: number;
+  /** The leader's own reported position */
+  px?: number;
+  pz?: number;
+  /** Men he says he has */
+  n?: number;
+  /** casualty: men he says he lost */
+  lost?: number;
+  /** contact */
+  cid?: number;
+  ct?: string; // inf | car | apc | tank
+  cn?: number; // how many he thinks they are
+  x?: number;
+  z?: number;
+  err?: number; // metres of uncertainty
+  act?: string; // engage | hold
+  /** fire: bearing it comes from, -1 = unknown */
+  dir?: number;
+  /** refuse: pinned | mounted | broken | cannot */
+  reason?: string;
+  /** sitrep: hold | move | defend | search | patrol | fight */
+  task?: string;
+  /** sitrep: 0 steady, 1 shaken */
+  mood?: number;
+  /** ack of a ROE order, join: current ROE */
+  roe?: string;
+  /** arrived on a DEFEND order: 0 = he was inside the radius already */
+  moved?: number;
+  /** Order: defend radius */
+  r?: number;
+  /** How he sounds: 0 calm, 1 tense, 2 panicked */
+  tone?: number;
+  /** Picks one of the wordings */
+  v?: number;
+}
+
+export type OpforDir = "pl" | "net" | "sys";
+
+/** One line of the session log: an order, a report or a system line. */
+export interface OpforEntry {
+  seq: number;
+  at: number; // epoch ms, server clock
+  dir: OpforDir;
+  gid: number; // 0 = nobody in particular
+  kind: string;
+  re: number | null; // order this answers
+  data: OpforData;
+}
+
+/** What the PL marked on his own map: "g:<gid>" lost, "c:<gid>:<cid>" dismissed. */
+export interface OpforMark {
+  key: string;
+  at: number;
+}

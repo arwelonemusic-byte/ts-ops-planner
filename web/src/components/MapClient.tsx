@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   Circle,
   CircleMarker,
@@ -261,6 +261,8 @@ export type MapApi = {
   fitWholeMap: () => void;
   /** Frame a world-coords box (2D only — the embed opens on the plan). */
   fitArea?: (minX: number, minY: number, maxX: number, maxY: number) => void;
+  /** One step in (1) or out (-1), for a page with its own buttons (2D only). */
+  zoomBy?: (steps: number) => void;
 };
 
 /** Publishes the MapApi and keeps a live map handle for the HUD buttons.
@@ -322,6 +324,10 @@ function ApiBridge({
       fitWholeMap: () => {
         if (mapRef.current !== map) return;
         map.fitBounds(bounds, { padding: [20, 20] });
+      },
+      zoomBy: (steps) => {
+        if (mapRef.current !== map) return;
+        map.setZoom(map.getZoom() + steps);
       },
       fitArea: (minX, minY, maxX, maxY) => {
         if (mapRef.current !== map) return;
@@ -1329,6 +1335,7 @@ export default function MapClient({
   interactionLocked = false,
   onCameraChange,
   pointers = EMPTY_POINTERS,
+  children,
 }: {
   mapConfig: MapConfig;
   /** Global web-only marker-label text color. "black" reads on light terrain;
@@ -1422,6 +1429,8 @@ export default function MapClient({
   onCameraChange?: (cam: DebriefCameraState, final: boolean) => void;
   /** Live glowing pointers broadcast while holding Ctrl (Debrief host or Plan Together participants). */
   pointers?: MapPointer[];
+  /** Extra react-leaflet layers, drawn above the plan content (Opfor PL view). */
+  children?: ReactNode;
 }) {
   const selectedMarker = markers.find((m) => m.selected) ?? null;
   const [zoom, setZoom] = useState<number>(-4);
@@ -1792,6 +1801,8 @@ export default function MapClient({
           onRotate={onRotateMarker}
         />
       )}
+
+      {children}
 
       <Pane
         name="ts-debrief-pointer"

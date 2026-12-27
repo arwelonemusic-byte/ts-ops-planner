@@ -1,0 +1,143 @@
+"use client";
+
+import { useT } from "@/components/LanguageProvider";
+import type { OpforGroup } from "@/lib/opforState";
+import type { GroupType, Roe } from "@/lib/opforTypes";
+
+// Icons of the Opfor PL view: 24 x 24 stroke paths, one per meaning, so an
+// order looks the same on its button and wherever else it is mentioned.
+
+const bullet = (x: number, w = 2.4) => {
+  const l = x - w;
+  return `M${l} 20v-9.6c0-3 ${w / 2}-5 ${w}-6.4 ${w / 2} 1.4 ${w} 3.4 ${w} 6.4V20zM${l} 16h${w * 2}`;
+};
+
+export const ICON = {
+  // orders and requests
+  move: "M3 12a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0-4.8 0M7.8 12H21M15.5 6.5 21 12l-5.5 5.5",
+  defend: "M12 3l7.5 2.8v5.4c0 4.7-3 8-7.5 9.8-4.5-1.8-7.5-5.1-7.5-9.8V5.8z",
+  sd: "M5.2 12a6.8 6.8 0 1 0 13.6 0a6.8 6.8 0 1 0-13.6 0M12 2.5v5.6M12 15.9v5.6M2.5 12h5.6M15.9 12h5.6",
+  withdraw: "M19 20V9.8a5.8 5.8 0 0 0-11.6 0V20M3 15.6 7.4 20l4.4-4.4",
+  resume:
+    "M9 4.8H6.6A1.6 1.6 0 0 0 5 6.4v13a1.6 1.6 0 0 0 1.6 1.6h10.8a1.6 1.6 0 0 0 1.6-1.6v-13a1.6 1.6 0 0 0-1.6-1.6H15M9 3h6v3.6H9zM15.8 14H8.6M11.4 11l-3 3 3 3",
+  sitrep:
+    "M4.6 4.5h14.8A1.6 1.6 0 0 1 21 6.1v9.4a1.6 1.6 0 0 1-1.6 1.6h-8L7.2 21v-3.9H4.6A1.6 1.6 0 0 1 3 15.5V6.1a1.6 1.6 0 0 1 1.6-1.6zM7.5 9h9M7.5 12.8h5.5",
+  checkin:
+    "M12 10.5V21M8.5 21h7M12 7.5h.01M8.7 11a5 5 0 0 1 0-7M15.3 4a5 5 0 0 1 0 7M5.7 13.8a9 9 0 0 1 0-12.6M18.3 1.2a9 9 0 0 1 0 12.6",
+  // rules of engagement
+  green: bullet(4.6) + bullet(12) + bullet(19.4),
+  yellow: bullet(5) + "M21.5 8H11.5M14.5 5l-3 3 3 3M11.5 16h10M18.5 13l3 3-3 3",
+  red: bullet(12, 3.4) + "M3.5 4.5 20.5 20",
+  // log and states
+  net: "M18 6 6.5 17.5M15.5 18H6V8.5",
+  mine: "M6 18 17.5 6.5M8.5 6H18v9.5",
+  hot: "M12 3.8 21.3 20H2.7zM12 10v4.6M12 17.3h.01",
+  wait: "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0M12 7v5.3l3.3 2",
+  ok: "M5 12.5l4.5 4.5L19 7.5",
+  bad: "M6 6l12 12M18 6 6 18",
+  // tools
+  groups: "M6.2 3.2 9.4 6.4 6.2 9.6 3 6.4zM6.2 14.4l3.2 3.2-3.2 3.2L3 17.6zM13 6.4h8M13 17.6h8",
+  ruler: "M2.8 16.2 16.2 2.8l5 5L7.8 21.2zM6.6 12.4l2.2 2.2M10 9l3 3M13.4 5.6l2.2 2.2",
+  draw: "M4 20l1-4.6L16.3 4.1a1.9 1.9 0 0 1 2.7 0l.9.9a1.9 1.9 0 0 1 0 2.7L8.6 19zM14.3 6.1l3.6 3.6",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  close: "M6 6l12 12M18 6 6 18",
+  lost: "M12 3l9 9-9 9-9-9zM9.3 9.3l5.4 5.4M14.7 9.3l-5.4 5.4",
+  remove: "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0M8 12h8",
+  tap: "M9 12.5V5.2a1.7 1.7 0 0 1 3.4 0v5.3l5.2 1.1a2 2 0 0 1 1.6 2.2l-.5 4.2a3.4 3.4 0 0 1-3.4 3h-3.2a4 4 0 0 1-3.1-1.5L5 14.8a1.6 1.6 0 0 1 2.4-2.1L9 14.2",
+  up: "M6 15l6-6 6 6",
+  right: "M9 6l6 6-6 6",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  fit: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
+} as const;
+export type IconName = keyof typeof ICON;
+
+export function Icon({
+  name,
+  size = 22,
+  stroke = 1.75,
+  className = "",
+}: {
+  name: IconName;
+  size?: number;
+  stroke?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={stroke}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      className={`shrink-0 block ${className}`}
+    >
+      <path d={ICON[name]} />
+    </svg>
+  );
+}
+
+export const ROE_COLOR: Record<Roe, string> = {
+  green: "#7ad99a",
+  yellow: "#f4c84a",
+  red: "#f26f63",
+};
+
+/** Contact, casualties, under fire. */
+export const HOT_INK = "#ff9a52";
+
+/** NATO symbol file per group type. */
+const SYMBOL: Record<GroupType, string> = {
+  inf: "infantry",
+  rec: "recon",
+  at: "antiarmor",
+  mor: "mortar",
+  veh: "motorized",
+  arm: "armor",
+};
+export const groupSymbol = (g: Pick<OpforGroup, "garrison" | "type">) =>
+  `/icons/military/land-opfor-${g.garrison ? "empty" : SYMBOL[g.type]}.png`;
+
+/** Players the groups reported: blue symbols. */
+const CONTACT_SYMBOL: Record<string, string> = { inf: "infantry", car: "motorized", apc: "armor", tank: "armor" };
+export const contactSymbol = (type: string) =>
+  `/icons/military/land-${CONTACT_SYMBOL[type] ? `blufor-${CONTACT_SYMBOL[type]}` : "unknown-empty"}.png`;
+
+const HOUSE = "M7 1.5 12.5 6.3H11V12H3V6.3H1.5z";
+/** The mark that tells a garrison from a group, for HTML-string markers. */
+export const HOUSE_SVG = `<svg width="14" height="14" viewBox="0 0 14 14" style="position:absolute;left:-7px;top:-8px" fill="#fff" stroke="#5c0f0f" stroke-width="1" aria-hidden="true"><path d="${HOUSE}"/></svg>`;
+
+export function GroupSymbol({ group, size, opacity = 1 }: { group: OpforGroup; size: number; opacity?: number }) {
+  const { t } = useT();
+  const name = t(`opfor.type.${group.garrison ? "gar" : group.type}`);
+  return (
+    <span
+      role="img"
+      aria-label={name}
+      title={name}
+      className="relative block shrink-0"
+      style={{ width: size, height: size, opacity }}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={groupSymbol(group)} alt="" width={size} height={size} draggable={false} className="block" />
+      {group.garrison && (
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 14 14"
+          fill="#fff"
+          stroke="#5c0f0f"
+          aria-hidden
+          className="absolute"
+          style={{ left: size / 2 - 6, top: size / 2 - 7 }}
+        >
+          <path d={HOUSE} />
+        </svg>
+      )}
+    </span>
+  );
+}

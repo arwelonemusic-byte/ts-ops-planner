@@ -1,0 +1,145 @@
+"use client";
+
+import { useState } from "react";
+import { useT } from "@/components/LanguageProvider";
+import { GroupSymbol, HOT_INK, Icon, ROE_COLOR } from "@/components/opfor/icons";
+import type { Selection } from "@/components/opfor/OpforMap";
+import { ToolPanel } from "@/components/opfor/OpforToolbar";
+import { FOCUS, HOVER } from "@/components/opfor/ui";
+import { silentMinutes, troubleNow, type OpforGroup, type OpforPicture } from "@/lib/opforState";
+import { groupName, men } from "@/lib/opforText";
+
+type T = (key: string, vars?: Record<string, string | number>) => string;
+
+/** "Move, under way" as far as the PL knows; null for a garrison, which has no orders. */
+export function taskText(g: OpforGroup, t: T): string | null {
+  if (g.garrison) return null;
+  if (g.vehicle) return t("opfor.vehicle");
+  if (!g.order) return t("opfor.noOrder");
+  // A finished DEFEND is not over: he holds that ground until the next order.
+  const state = g.order.kind === "defend" && g.order.state === "done" ? "holding" : g.order.state;
+  return `${t(`opfor.order.${g.order.kind}`)}, ${t(`opfor.state.${state}`)}`;
+}
+
+/** Everybody who has reported in. Garrisons are folded away, they take no orders. */
+export function OpforGroupList({
+  picture,
+  now,
+  ago,
+  selection,
+  onPick,
+  onClose,
+}: {
+  picture: OpforPicture;
+  now: number;
+  ago: (at: number) => string;
+  selection: Selection;
+  onPick: (g: OpforGroup) => void;
+  onClose: () => void;
+}) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const groups = picture.groups.filter((g) => !g.garrison);
+  const garrisons = picture.groups.filter((g) => g.garrison);
+  // Folded away, a town in trouble still has to show.
+  const cry = open ? null : garrisons.map((g) => troubleNow(g, now)).find((k) => k !== null);
+
+  const row = (g: OpforGroup) => (
+    <li key={g.gid}>
+      <Row
+        g={g}
+        now={now}
+        ago={ago}
+        selected={selection?.type === "group" && selection.gid === g.gid}
+        onClick={() => onPick(g)}
+      />
+    </li>
+  );
+
+  return (
+    <ToolPanel title={t("opfor.groups")} onClose={onClose}>
+      <div className="min-h-0 overflow-y-auto [scrollbar-color:#4a545c_transparent] [scrollbar-width:thin] px-1 pt-[2px] pb-1">
+        {picture.groups.length === 0 && <p className="px-[10px] pt-1 pb-3 text-white/75">{t("opfor.noGroups")}</p>}
+        <ul className="flex flex-col gap-px">{groups.map(row)}</ul>
+        {garrisons.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className={`w-full min-h-10 mt-1 px-[10px] rounded-[10px] bg-[#14181a] flex items-center gap-2 ${HOVER} ${FOCUS}`}
+          >
+            <Icon name="right" size={16} stroke={2} className={`transition-transform ${open ? "rotate-90" : ""}`} />
+            <span className="font-medium">{t("opfor.garrisons")}</span>
+            <span className="text-white/70">{garrisons.length}</span>
+            {cry && <Trouble text={t(`opfor.trouble.${cry}`)} className="ml-auto" />}
+          </button>
+        )}
+        {open && <ul className="mt-px flex flex-col gap-px">{garrisons.map(row)}</ul>}
+      </div>
+    </ToolPanel>
+  );
+}
+
+function Trouble({ text, className = "" }: { text: string; className?: string }) {
+  return (
+    <span className={`flex items-center gap-[5px] text-[12px] leading-[16px] font-medium ${className}`} style={{ color: HOT_INK }}>
+      <Icon name="hot" size={14} stroke={2} />
+      {text}
+    </span>
+  );
+}
+
+function Row({
+  g,
+  now,
+  ago,
+  selected,
+  onClick,
+}: {
+  g: OpforGroup;
+  now: number;
+  ago: (at: number) => string;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  const { t, locale } = useT();
+  const off = g.lost || g.gone;
+  const trouble = troubleNow(g, now);
+  const silent = silentMinutes(g, now);
+  const facts = [g.men !== null ? men(g.men, locale) : null, taskText(g, t)].filter(Boolean).join(" · ");
+  const roe = t(`opfor.roe.${g.roe}`);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={selected}
+      className={`w-full text-left rounded-[10px] pl-2 pr-[10px] py-[6px] flex items-center gap-[10px] ${selected ? "bg-[#f4db50]/[0.14]" : ""} ${HOVER} ${FOCUS}`}
+    >
+      <GroupSymbol group={g} size={32} opacity={off ? 0.4 : now - g.heardAt > 10 * 60_000 ? 0.7 : 1} />
+      <span className="flex-1 min-w-0 flex flex-col">
+        <span className="flex items-center gap-2">
+          <span className={`font-medium truncate ${off ? "text-white/70" : ""} ${g.lost ? "line-through" : ""}`}>
+            {groupName(g, locale)}
+          </span>
+          {!g.garrison && !off && (
+            <span role="img" aria-label={roe} title={roe} style={{ color: ROE_COLOR[g.roe] }}>
+              <Icon name={g.roe} size={17} stroke={2} />
+            </span>
+          )}
+          <span className="ml-auto shrink-0 text-[12px] text-white/70 tabular-nums">
+            {off ? t(g.gone ? "opfor.gone" : "opfor.lost") : ago(g.heardAt)}
+          </span>
+        </span>
+        {!off && <span className="text-[12px] leading-[16px] text-white/75">{facts}</span>}
+        {trouble && <Trouble text={t(`opfor.trouble.${trouble}`)} />}
+        {silent !== null && (
+          <span className="flex items-start gap-[5px] text-[12px] leading-[16px] font-medium text-[#f4c84a]">
+            <Icon name="wait" size={14} stroke={2} className="mt-px" />
+            {t(g.garrison ? "opfor.unansweredTown" : "opfor.unanswered", { n: silent })}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}

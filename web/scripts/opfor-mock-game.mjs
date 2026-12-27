@@ -1,0 +1,390 @@
+// Plays the game server's part of Opfor PL against a running planner, so the
+// page can be built and tried without Arma. It runs a small fake war with
+// its own true state and sends only what the leaders would report, late and
+// sometimes wrong, the way the mod is meant to.
+//
+//   node scripts/opfor-mock-game.mjs [<CODE>] [--url http://localhost:3000] [--fast] [--quiet]
+//
+// Without a code it opens a new recorder session (local planner only).
+//   --fast   everything happens 4 times quicker
+//   --quiet  no player attack, groups only answer orders
+//
+// Commands while it runs: "kill 1'2" wipes a group silently, "attack 1'2"
+// sends players at it, "arty 1'2", "gm 1'2" (Game Master takes it away),
+// "truth" prints the real state, "invite" issues a new link, "drop" stops
+// and restarts polling, "off" is /opforpl off.
+//
+// Credentials: PLANNER_USER / PLANNER_PASS from the environment, else from
+// web/.env.local / web/.env (never printed).
+
+import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const args = process.argv.slice(2);
+const urlIdx = args.indexOf("--url");
+const baseUrl = (urlIdx >= 0 ? args[urlIdx + 1] : "http://localhost:3000").replace(/\/$/, "");
+const speed = args.includes("--fast") ? 4 : 1;
+const quiet = args.includes("--quiet");
+let code = args.find((a, i) => !a.startsWith("--") && (urlIdx < 0 || i !== urlIdx + 1));
+
+function envFromFiles(name) {
+  const webDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+  for (const f of [".env.local", ".env"]) {
+    try {
+      const m = readFileSync(path.join(webDir, f), "utf8").match(new RegExp(`^${name}=(.*)$`, "m"));
+      if (m) return m[1].trim().replace(/^["']|["']$/g, "");
+    } catch {
+      // File absent.
+    }
+  }
+  return "";
+}
+const user = process.env.PLANNER_USER || envFromFiles("PLANNER_USER");
+const pass = process.env.PLANNER_PASS || envFromFiles("PLANNER_PASS");
+const headers = { "Content-Type": "application/json" };
+if (user && pass) {
+  headers.Authorization = "Basic " + Buffer.from(`${user}:${pass}`).toString("base64");
+}
+
+if (!code) {
+  if (!/\/\/(localhost|127\.0\.0\.1)(:|$)/.test(baseUrl)) {
+    console.error("Give a session code when the planner is not local.");
+    process.exit(1);
+  }
+  const res = await fetch(`${baseUrl}/api/replays`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      world: "Eden",
+      terrainResource: "{0}worlds/Eden/Eden_supertexture.edds",
+      startedAt: Math.floor(Date.now() / 1000),
+      schemaVersion: 1,
+    }),
+  });
+  if (!res.ok) {
+    console.error(`Could not open a session: HTTP ${res.status} ${await res.text()}`);
+    process.exit(1);
+  }
+  code = (await res.json()).code;
+}
+
+// ---------------------------------------------------------------------------
+// The fake war. Positions are world metres on Everon.
+// ---------------------------------------------------------------------------
+
+const rnd = (a, b) => a + Math.random() * (b - a);
+const irnd = (a, b) => Math.floor(rnd(a, b + 1));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const bearing = (from, to) =>
+  Math.round(((Math.atan2(to.x - from.x, to.z - from.z) * 180) / Math.PI + 360) % 360);
+const later = (sec, fn) => setTimeout(fn, (sec * 1000) / speed);
+
+let nextGid = 1;
+function group(s, x, z, men, extra = {}) {
+  return {
+    gid: nextGid++, garrison: false, c: 2, p: s[0], s: s[1], x, z, home: { x, z }, men, start: men,
+    veh: false, roe: "green", task: "patrol", target: null, order: null, morale: 100,
+    leaderDownUntil: 0, cid: 0, contactAt: 0, contactPending: false, sdUntil: 0, gone: false,
+    name: `${s[0]}'${s[1]}`, ...extra,
+  };
+}
+function garrison(place, name, x, z, men) {
+  return group([0, 0], x, z, men, { garrison: true, place, name, task: "hold" });
+}
+const groups = [
+  group([1, 1], 5150, 6250, 8),
+  group([1, 2], 5900, 5950, 5),
+  group([1, 3], 5480, 5600, 6),
+  group([2, 1], 4500, 7300, 9),
+  group([2, 2], 5050, 7350, 4, { type: "rec" }),
+  group([2, 3], 4900, 6800, 7, { veh: true }),
+  group([3, 1], 6300, 6700, 6, { type: "at" }),
+  garrison("#AR-MapLocation_Provins", "provins", 5450, 6020, 11),
+  garrison("#AR-MapLocation_Montignac", "montignac", 4760, 7080, 14),
+];
+/** Player squads, unknown to the PL. */
+const players = [
+  { name: "blue 1", x: 7200, z: 5400, men: 7, target: null },
+  { name: "blue 2", x: 7300, z: 5300, men: 6, target: null },
+];
+
+const inContact = (g) => players.some((p) => p.men > 0 && dist(p, g) < 350);
+const shaken = (g) => g.morale < 50;
+const tone = (g) => (shaken(g) ? 2 : inContact(g) ? 1 : 0);
+
+// ---- reports -------------------------------------------------------------
+
+let nextOutId = 1;
+let outbox = [];
+const t0 = Date.now();
+function send(kind, g, data = {}, re = null) {
+  outbox.push({
+    id: nextOutId++, kind, gid: g ? g.gid : 0, re, t: Date.now() - t0,
+    data: g ? { tone: tone(g), v: irnd(0, 99), ...data } : data,
+  });
+}
+const here = (g) => ({ px: Math.round(g.x), pz: Math.round(g.z) });
+
+/** Waits like a leader would, and says nothing if nobody is left to say it. */
+function report(g, kind, make, re = null, wait = null) {
+  let sec = wait ?? (inContact(g) ? rnd(15, 40) : rnd(4, 10));
+  if (shaken(g)) sec *= 2;
+  sec += Math.max(0, (g.leaderDownUntil - Date.now()) / 1000) * speed;
+  later(sec, () => {
+    if (g.men <= 0 || g.gone || g.fled) return;
+    send(kind, g, make(), re);
+  });
+}
+
+function seeEnemy(g) {
+  if (g.contactPending || Date.now() - g.contactAt < 60_000 / speed) return;
+  if (shaken(g) && Math.random() < 0.3) {
+    g.contactAt = Date.now(); // forgot to report
+    return;
+  }
+  g.contactPending = true;
+  const foe = players.filter((p) => p.men > 0).sort((a, b) => dist(a, g) - dist(b, g))[0];
+  const fresh = Date.now() - g.contactAt > 180_000 / speed;
+  if (fresh) g.cid++;
+  report(g, "contact", () => {
+    g.contactPending = false;
+    g.contactAt = Date.now();
+    const err = shaken(g) ? 150 : 40;
+    const count = Math.max(1, Math.round(foe.men * (shaken(g) ? rnd(1.5, 2) : rnd(0.6, 1.1))));
+    return {
+      ...here(g), cid: g.cid, ct: "inf", cn: count, err,
+      x: Math.round(foe.x + rnd(-err, err)), z: Math.round(foe.z + rnd(-err, err)),
+      act: g.roe === "red" ? "hold" : "engage",
+    };
+  }, null, rnd(15, 30));
+  later(120, () => { g.contactPending = false; });
+}
+
+function hit(g, n) {
+  const lost = Math.min(g.men, n);
+  if (lost <= 0) return;
+  g.men -= lost;
+  g.morale -= (60 * lost) / g.start;
+  if (g.men <= 0) {
+    console.log(`  (truth) ${g.name} wiped out`);
+    return;
+  }
+  g.lostSince = (g.lostSince ?? 0) + lost;
+  if (Math.random() < 0.25) {
+    g.morale -= 15;
+    g.leaderDownUntil = Date.now() + (rnd(60, 120) * 1000) / speed;
+    console.log(`  (truth) ${g.name} lost its leader`);
+    report(g, "leader", () => ({ n: g.men }), null, 2);
+  }
+  if (!g.casualtyPending) {
+    g.casualtyPending = true;
+    report(g, "casualty", () => {
+      const said = g.lostSince;
+      g.lostSince = 0;
+      g.casualtyPending = false;
+      return { lost: said, n: g.men };
+    });
+  }
+  if (g.morale < 10 && !g.garrison) {
+    g.fled = true;
+    console.log(`  (truth) ${g.name} broke and ran`);
+  }
+}
+
+// ---- orders --------------------------------------------------------------
+
+function onOrder(o) {
+  const g = groups.find((it) => it.gid === o.gid);
+  const at = o.x || o.z ? ` ${o.x},${o.z}${o.r ? ` r${o.r}` : ""}` : "";
+  console.log(`[order ${o.seq}] ${g?.name ?? o.gid}: ${o.kind}${at}${o.roe ? ` ${o.roe}` : ""}`);
+  if (!g || g.men <= 0 || g.gone || g.fled) return; // silence
+  if (o.kind === "checkin") return report(g, "checkin", () => ({}), o.seq);
+  if (o.kind === "sitrep") {
+    return report(g, "sitrep", () => ({
+      ...here(g), n: g.men, veh: g.veh ? 1 : 0, mood: shaken(g) ? 1 : 0,
+      task: inContact(g) ? "fight" : g.task,
+    }), o.seq);
+  }
+  if (o.kind === "roe") {
+    return report(g, "ack", () => {
+      g.roe = o.roe;
+      return { roe: o.roe };
+    }, o.seq);
+  }
+  if (g.veh) return report(g, "refuse", () => ({ reason: "mounted" }), o.seq);
+  if (o.kind === "defend" && dist(g, o) <= o.r) {
+    // Already there: no "moving", only "setting up defence".
+    return report(g, "arrived", () => {
+      Object.assign(g, { order: null, target: null, sdUntil: 0, task: "defend" });
+      return { ...here(g), moved: 0 };
+    }, o.seq);
+  }
+  report(g, "ack", () => {
+    g.order = o;
+    g.sdUntil = 0;
+    g.target = o.kind === "resume" ? null : { x: o.x, z: o.z };
+    g.task = { move: "move", withdraw: "move", defend: "move", sd: "search", resume: "patrol" }[o.kind];
+    return {};
+  }, o.seq);
+}
+
+// ---- time ----------------------------------------------------------------
+
+const STEP = 1; // simulated seconds per step
+function step() {
+  for (const g of groups) {
+    if (g.men <= 0 || g.garrison) continue;
+    const goal = g.fled ? { x: g.x - 50, z: g.z + 50 } : (g.target ?? (g.task === "patrol" ? g.wander : null));
+    if (!g.target && g.task === "patrol" && (!g.wander || dist(g, g.wander) < 10)) {
+      g.wander = { x: g.home.x + rnd(-200, 200), z: g.home.z + rnd(-200, 200) };
+    }
+    if (goal) {
+      const d = dist(g, goal);
+      const v = (g.fled ? 4 : g.target ? 2.7 : 1.2) * STEP;
+      // DEFEND counts as reached at the edge of its radius, not at the centre.
+      const reach = g.order?.kind === "defend" ? g.order.r : v;
+      if (d > reach) {
+        g.x += ((goal.x - g.x) / d) * v;
+        g.z += ((goal.z - g.z) / d) * v;
+      } else if (g.target && g.order) {
+        const o = g.order;
+        if (o.kind === "sd") {
+          g.sdUntil ||= Date.now() + 60_000 / speed;
+          if (Date.now() > g.sdUntil && !inContact(g)) {
+            report(g, "clear", () => here(g), o.seq);
+            g.target = g.order = null;
+            g.task = "hold";
+          }
+        } else {
+          report(g, "arrived", () => ({ ...here(g), ...(o.kind === "defend" ? { moved: 1 } : {}) }), o.seq);
+          g.target = g.order = null;
+          g.task = o.kind === "defend" ? "defend" : "hold";
+        }
+      }
+    }
+  }
+  for (const p of players) {
+    if (p.men <= 0) continue;
+    if (!p.target || p.target.men <= 0 || p.target.fled) {
+      p.target = quiet && !p.sent
+        ? null
+        : groups.filter((g) => g.men > 0 && !g.fled).sort((a, b) => dist(a, p) - dist(b, p))[0];
+    }
+    if (!p.target) continue;
+    const d = dist(p, p.target);
+    if (d > 150) {
+      p.x += ((p.target.x - p.x) / d) * 2.2 * STEP;
+      p.z += ((p.target.z - p.z) / d) * 2.2 * STEP;
+    }
+  }
+  for (const g of groups) {
+    if (g.men <= 0 || g.fled) continue;
+    const foes = players.filter((p) => p.men > 0 && dist(p, g) < 350);
+    if (foes.length === 0) {
+      g.morale = Math.min(100 - 50 * (1 - g.men / g.start), g.morale + 0.1 * STEP);
+      continue;
+    }
+    seeEnemy(g);
+    if (!g.fireAt || Date.now() - g.fireAt > 180_000 / speed) {
+      g.fireAt = Date.now();
+      report(g, "fire", () => ({ ...here(g), dir: bearing(g, foes[0]) }));
+    }
+    if (Math.random() < 0.02 * STEP) hit(g, irnd(1, 2));
+    if (g.roe !== "red" && Math.random() < 0.004 * STEP) foes[0].men--;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Link
+// ---------------------------------------------------------------------------
+
+let ack = 0;
+let req = 0;
+let invite = null;
+let polling = true;
+let inFlight = false;
+let linkUp = null;
+let online = null;
+
+function newInvite() {
+  invite = randomBytes(12).toString("hex");
+  console.log(`\nOpfor PL link: ${baseUrl}/opfor/${code}?k=${invite}\n`);
+}
+
+async function tick() {
+  if (inFlight || !polling) return;
+  inFlight = true;
+  const sentInvite = invite;
+  try {
+    const res = await fetch(`${baseUrl}/api/opfor/${code}/sync`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ req: ++req, ack, outbox, invite: sentInvite }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${await res.text()}`);
+    const data = await res.json();
+    outbox = outbox.filter((m) => m.id > data.outAck);
+    if (invite === sentInvite) invite = null;
+    for (const o of data.inbox) {
+      if (o.seq <= ack) continue;
+      ack = o.seq;
+      onOrder(o);
+    }
+    if (linkUp !== true) console.log("link up");
+    linkUp = true;
+    if (online !== data.plOnline) console.log(data.plOnline ? "PL is online" : "PL is away");
+    online = data.plOnline;
+  } catch (e) {
+    if (linkUp !== false) console.log("link down:", e.message);
+    linkUp = false;
+  } finally {
+    inFlight = false;
+  }
+}
+
+newInvite();
+for (const g of groups) {
+  send("join", g, {
+    gk: g.garrison ? "garrison" : "group", c: g.c, ...(g.garrison ? {} : { p: g.p, s: g.s }),
+    gt: g.type ?? (g.veh ? "veh" : "inf"), place: g.place, veh: g.veh ? 1 : 0, n: g.men, ...here(g),
+  });
+}
+setInterval(tick, 1500);
+setInterval(step, 1000 / speed);
+tick();
+
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const [cmd, who] = line.trim().split(/\s+/);
+  const g = groups.find((it) => it.name === who);
+  if (cmd === "invite") return newInvite();
+  if (cmd === "truth") {
+    console.table(groups.map((it) => ({
+      name: it.name, men: it.men, x: Math.round(it.x), z: Math.round(it.z), task: it.task,
+      morale: Math.round(it.morale), fled: !!it.fled, roe: it.roe,
+    })));
+    console.table(players.map((p) => ({ name: p.name, men: p.men, x: Math.round(p.x), z: Math.round(p.z), target: p.target?.name })));
+    return;
+  }
+  if (cmd === "drop") {
+    polling = !polling;
+    return console.log(polling ? "polling again" : "polling stopped");
+  }
+  if (cmd === "off") return send("closed", null);
+  if (!g) return console.log(cmd ? `unknown: ${line}` : "");
+  if (cmd === "kill") {
+    g.men = 0;
+    console.log(`  (truth) ${g.name} is gone, nobody was told`);
+  } else if (cmd === "attack") {
+    players[0].men = Math.max(players[0].men, 7);
+    Object.assign(players[0], { target: g, sent: true, x: g.x + 300, z: g.z - 200 });
+  } else if (cmd === "arty") {
+    report(g, "arty", () => here(g));
+    hit(g, 1);
+  } else if (cmd === "gm") {
+    g.gone = true;
+    send("gone", g);
+  }
+});
