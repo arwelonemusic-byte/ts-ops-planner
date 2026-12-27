@@ -12,7 +12,8 @@
 // Commands while it runs: "kill 1'2" wipes a group silently, "attack 1'2"
 // sends players at it, "arty 1'2", "gm 1'2" (Game Master takes it away),
 // "truth" prints the real state, "invite" issues a new link, "drop" stops
-// and restarts polling, "off" is /opforpl off.
+// and restarts polling, "away" plays a PL who was disconnected for over 5
+// minutes and came back (ROE reset, orders kept), "off" is /opforpl off.
 //
 // Credentials: PLANNER_USER / PLANNER_PASS from the environment, else from
 // web/.env.local / web/.env (never printed).
@@ -225,8 +226,8 @@ function onOrder(o) {
   report(g, "ack", () => {
     g.order = o;
     g.sdUntil = 0;
-    g.target = o.kind === "resume" ? null : { x: o.x, z: o.z };
-    g.task = { move: "move", withdraw: "move", defend: "move", sd: "search", resume: "patrol" }[o.kind];
+    g.target = { x: o.x, z: o.z };
+    g.task = { move: "move", withdraw: "move", defend: "move", sd: "search" }[o.kind];
     return {};
   }, o.seq);
 }
@@ -371,6 +372,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (cmd === "drop") {
     polling = !polling;
     return console.log(polling ? "polling again" : "polling stopped");
+  }
+  if (cmd === "away") {
+    for (const it of groups) it.roe = "green";
+    send("released", null);
+    return void setTimeout(() => send("retaken", null), 4000);
   }
   if (cmd === "off") return send("closed", null);
   if (!g) return console.log(cmd ? `unknown: ${line}` : "");

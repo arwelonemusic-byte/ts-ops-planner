@@ -198,10 +198,6 @@ export default function OpforView({ code, token }: { code: string; token: string
         return;
       }
       if (!canMove || kind === "roe") return;
-      if (kind === "resume") {
-        void send({ gid: group.gid, kind });
-        return;
-      }
       setMeasuring(false);
       setDraft((d) =>
         d?.kind === kind
@@ -286,7 +282,6 @@ export default function OpforView({ code, token }: { code: string; token: string
         KeyD: () => command("defend"),
         KeyS: () => command("sd"),
         KeyW: () => command("withdraw"),
-        KeyR: () => command("resume"),
         KeyQ: () => command("sitrep"),
         KeyC: () => command("checkin"),
         KeyE: toggleRuler,

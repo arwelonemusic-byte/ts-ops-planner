@@ -6,7 +6,7 @@
 // is; the web only ever receives those reports, never the true state.
 
 /** Orders move a group or change what it does; requests only want an answer. */
-export const TASK_KINDS = ["move", "defend", "sd", "withdraw", "resume"] as const;
+export const TASK_KINDS = ["move", "defend", "sd", "withdraw"] as const;
 export const ORDER_KINDS = [...TASK_KINDS, "roe", "sitrep", "checkin"] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
 export type TaskKind = (typeof TASK_KINDS)[number];
@@ -36,7 +36,10 @@ export const REPORT_KINDS = [
   "checkin", // answer to a check-in (re)
   "leader", // a new leader took over
 ] as const;
-/** Lines from the game itself, not from a soldier. */
+/**
+ * Lines from the game itself, not from a soldier. `released`: the PL was
+ * disconnected too long and his fire orders were lifted, `retaken`: he is back.
+ */
 export const SYS_KINDS = ["gone", "released", "retaken", "closed"] as const;
 
 export type ReportKind = (typeof REPORT_KINDS)[number];

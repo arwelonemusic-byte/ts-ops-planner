@@ -77,7 +77,7 @@ export interface OpforPicture {
   orderStates: Map<number, OrderState>;
   /** The game closed the net (/opforpl off). */
   closed: boolean;
-  /** Groups went back to their own tasks after the PL was away too long. */
+  /** ROE was reset while the PL was disconnected, and he hasn't given an order since. */
   released: boolean;
 }
 
@@ -123,13 +123,20 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
 
     if (e.dir === "sys") {
       if (e.kind === "closed") closed = true;
-      if (e.kind === "released") released = true;
-      if (e.kind === "retaken") released = false;
+      if (e.kind === "released") {
+        // Groups keep their last order, only the fire orders are gone.
+        released = true;
+        for (const it of byId.values()) {
+          it.roe = "green";
+          it.roePending = null;
+        }
+      }
       if (e.kind === "gone" && g) g.gone = true;
       continue;
     }
 
     if (e.dir === "pl") {
+      released = false;
       orderStates.set(e.seq, "sent");
       if (!g) continue;
       if (isTask(e.kind)) {
@@ -147,7 +154,14 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
       continue;
     }
 
-    closed = false; // reports are coming in again after a new /opforpl
+    if (closed) {
+      // A new /opforpl after an "off": the game counts its groups anew, and
+      // nobody from before will ever answer again.
+      closed = released = false;
+      byId.clear();
+      contacts.clear();
+      asked.clear();
+    }
     const d = e.data;
     let who = g;
     if (e.kind === "join") {

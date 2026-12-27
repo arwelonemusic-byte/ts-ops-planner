@@ -26,7 +26,10 @@ export function placeName(place: string | null, l: Locale): string | null {
   if (!place) return null;
   if (!place.startsWith("#")) return place;
   const hit = NAMES[place.slice(1).replace(/-UC$/, "")];
-  return hit ? hit[l === "ru" ? 1 : 0] : null;
+  if (!hit) return null;
+  // The game writes farms, quarries and the like in lower case.
+  const name = hit[l === "ru" ? 1 : 0];
+  return name[0].toUpperCase() + name.slice(1);
 }
 
 /** "Bravo 1'2", "Provins garrison". */
@@ -158,7 +161,7 @@ const EN: Lines = {
   ],
   leader: [
     [(a) => `${a.pl}, this is ${a.me}. Our leader is down, I'm taking over. ${a.n}.`],
-    [(a) => `${a.short}, the leader is dead! I've got it now! ${a.n}!`],
+    [(a) => `${a.short}, the leader's down! I've got it now! ${a.n}!`],
   ],
 };
 
@@ -222,7 +225,7 @@ const RU: Lines = {
   ],
   leader: [
     [(a) => `${a.pl}, я ${a.me}. Командир выбыл, принял командование. ${a.n}.`],
-    [(a) => `${a.short}, командир убит! Теперь я за него! ${a.n}!`],
+    [(a) => `${a.short}, командир выбыл! Теперь я за него! ${a.n}!`],
   ],
 };
 
@@ -232,7 +235,6 @@ const ACK: Record<Locale, Record<string, string>> = {
     defend: "moving to the defence point",
     sd: "going in",
     withdraw: "pulling back",
-    resume: "returning to our task",
     "roe.green": "free to engage",
     "roe.yellow": "returning fire only",
     "roe.red": "holding fire",
@@ -243,7 +245,6 @@ const ACK: Record<Locale, Record<string, string>> = {
     defend: "выдвигаемся на рубеж обороны",
     sd: "идём на штурм",
     withdraw: "отходим",
-    resume: "возвращаемся к своей задаче",
     "roe.green": "огонь свободный",
     "roe.yellow": "огонь только в ответ",
     "roe.red": "огонь не открываем",
@@ -355,7 +356,6 @@ export function wordOrder(e: OpforEntry, g: Who, l: Locale): string {
     defend: `defend grid ${at}, radius ${d.r} m.`,
     sd: `assault grid ${at}.`,
     withdraw: `break contact, withdraw to grid ${at}.`,
-    resume: "return to your original task.",
     "roe.green": "fire at will.",
     "roe.yellow": "return fire only.",
     "roe.red": "hold your fire.",
@@ -367,7 +367,6 @@ export function wordOrder(e: OpforEntry, g: Who, l: Locale): string {
     defend: `оборона, квадрат ${at}, радиус ${d.r} м.`,
     sd: `штурм, квадрат ${at}.`,
     withdraw: `выходите из боя, отход в квадрат ${at}.`,
-    resume: "возвращайтесь к своей задаче.",
     "roe.green": "огонь по готовности.",
     "roe.yellow": "огонь только в ответ.",
     "roe.red": "огонь не открывать.",

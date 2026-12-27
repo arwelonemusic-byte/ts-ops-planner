@@ -14,7 +14,6 @@ const TASKS: { kind: TaskKind; key: string }[] = [
   { kind: "defend", key: "D" },
   { kind: "sd", key: "S" },
   { kind: "withdraw", key: "W" },
-  { kind: "resume", key: "R" },
 ];
 const REQUESTS = [
   { kind: "sitrep", key: "Q" },
@@ -109,7 +108,7 @@ export function OpforCommandBar({
   const task = taskText(group, t);
   // What he is doing: a refused or impossible order is not it.
   const current: OrderKind | null =
-    !group.order ? "resume" : group.order.state === "refused" || group.order.state === "failed" ? null : group.order.kind;
+    !group.order || group.order.state === "refused" || group.order.state === "failed" ? null : group.order.kind;
   const tasks = !group.garrison && !group.vehicle && !group.gone;
 
   const requests = (
