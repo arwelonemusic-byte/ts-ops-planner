@@ -39,9 +39,9 @@ Don't re-propose what was declined here.
 
 - **An order goes out only when he gives it (2026-12-27, board #25):** he puts it together on the map, then presses Space or the big button. A move can have several legs, go round and round, and be done at a relaxed, patrol-like pace.
 
-## State on 2026-12-27
+## State on 2026-12-28
 
-Everything of the first version is built. The website was deployed as `b2507e288c`. A first playtest in Workbench with one player passed: `/opforpl`, link, reports, long orders, withdraw with smoke, ROE end to end, leader takeover. Fixed the same evening:
+Everything of the first version is built. The website is deployed as `e751c6941d` (2026-12-28). A first playtest in Workbench with one player passed: `/opforpl`, link, reports, long orders, withdraw with smoke, ROE end to end, leader takeover. Fixed the same evening:
 
 1. Orders further than about 170 m were refused or cut short while the navmesh streams.
 2. Withdraw is a real sprint.
@@ -51,19 +51,19 @@ Everything of the first version is built. The website was deployed as `b2507e288
 
 | Part | Committed | Live |
 |---|---|---|
-| Website | up to `b2507e288c`; fixes 4 and 5, HQ / Штаб and the order builder are not | up to `b2507e288c` |
-| TS Ops Planner mod | local git repo since 2026-12-27; the new orders of 2026-12-28 are not | no (Workshop has 1.0.8) |
-| TS Replay (session retry) | local git repo since 2026-12-27 | no (Workshop has 0.2.0) |
-| TS AI (fix 3, voice mute fix) | no | no (Workshop has 1.0.18) |
-| `tools/ai-testbed`, this file | no | - |
+| Website | all of it | yes, `e751c6941d` (2026-12-28) |
+| TS Ops Planner mod | all of it (local git repo) | being published by the user on 2026-12-28; the Workshop still showed 1.0.8 at 14:27 |
+| TS Replay (session retry) | all of it (local git repo) | yes, 0.2.1 (upload of 2026-12-27, seen live 2026-12-28) |
+| TS AI (fix 3, voice mute fix, vehicle relocate) | all of it (local git repo) | yes, 1.0.19 (2026-12-28) |
+| `tools/ai-testbed`, this file | all of it | - |
 
-The uploads of TS Replay 0.2.1 and TS Ops Planner 1.0.9 on 2026-12-27 never went live (Bohemia's queue dropped them), so both have to be published again.
+The uploads of TS Replay 0.2.1 and TS Ops Planner 1.0.9 on 2026-12-27 hung in Bohemia's queue; 0.2.1 came out of it. A 1.0.9 from that evening would lack the orders of 2026-12-28, so the server needs a newer one.
 
 **Order builder, treeline defence, chained moves, patrols (2026-12-28):** built on the website and in the mod, see "How it is built". Tested with the simulated game in EN and RU and in the testbed: every old scenario still passes, `watch`, `route` (also with streaming), `patrol` and `flank` pass. Nobody has given these orders in a real session yet.
 
 **AI testbed (2026-12-28, before the order builder):** 19 fights with the voice mute fix, up to four servers at once (see its README). `defend` (new), `dead`, `holdfire`, `withdraw`, `orders` and `orders:stream` pass every time, `gone` passed once and was unclear twice, `push` passed 4 of 5: when the halves of a squad swap roles, men still on their old move cover late and nobody fires for 12 to 15 s (seen 3 times, TS AI, board #35, not fixed). `dead` can fail: with the stop rule switched off the squad fired for 45 s into the dead.
 
-**Bug found and fixed, not published (board #32): TS AI's voice mute switched off the defend order.** `TS_AI_Voices.c` marked a muted line as failed, but `ActivityDefend.bt` starts with a synchronous `SCR_AITalk` and gives up when it fails: no sectors, no cover, no guns, the men idle. On since 2026-11-19, and still so on the production server (default) until TS AI is published. Fixed with one line (`CompleteRequest`) on the evening of 2026-12-27. Tested 2026-12-28: defenders run the defend behaviour in 98 to 100 % of the samples. In 13 recorded runs no soldier ever ran `SCR_AIDefendBehavior`. With `muteVoices` false, or with `CompleteRequest` instead of `FailRequest` in a temporary copy, they defend. From reading only: search and destroy, get in, get out and the low ammo report wait for a voice line too. With the fix the game mans a gun next to a defending squad by itself (`guns`, 2 of 2). `ManGuns` stays for now: from the code the game hands out guns again only every 150 to 180 s, so a killed gunner would be replaced late.
+**Bug found and fixed (board #32): TS AI's voice mute switched off the defend order.** `TS_AI_Voices.c` marked a muted line as failed, but `ActivityDefend.bt` starts with a synchronous `SCR_AITalk` and gives up when it fails: no sectors, no cover, no guns, the men idle. On since 2026-11-19, and still so on the production server (default) until TS AI is published. Fixed with one line (`CompleteRequest`) on the evening of 2026-12-27. Tested 2026-12-28: defenders run the defend behaviour in 98 to 100 % of the samples. In 13 recorded runs no soldier ever ran `SCR_AIDefendBehavior`. With `muteVoices` false, or with `CompleteRequest` instead of `FailRequest` in a temporary copy, they defend. From reading only: search and destroy, get in, get out and the low ammo report wait for a voice line too. With the fix the game mans a gun next to a defending squad by itself (`guns`, 2 of 2). `ManGuns` stays for now: from the code the game hands out guns again only every 150 to 180 s, so a killed gunner would be replaced late.
 
 ## What is left
 
@@ -76,7 +76,7 @@ The list as it was on 2026-12-27, with the background:
 
 1. ~~The testbed runs.~~ Done 2026-12-27.
 2. The user publishes TS Replay, then TS Ops Planner, then TS AI. Publishing TS AI also ships the user's own "vehicle relocate" work of 2026-12-16, which is on by default and untested here.
-3. Commit and deploy the website changes. Only when the user asks.
+3. ~~Commit and deploy the website changes.~~ Done 2026-12-28.
 4. The user removes `TS Opfor Test` from the production server's mod list (still there on 2026-12-27; it starts by itself in any mission and orders groups around).
 5. Playtest on the server with 2 to 4 people, the user as PL: frame rate, reply times, the 5-minute disconnect, exclude and include by a Game Master, `/opforpl off` with players near a zone, Remote PL at the same time. Then a first event with a trusted PL.
 

@@ -483,7 +483,7 @@ Per-session voice + live plan-editing rooms on the Plan tab reusing the same Liv
 - **Canvas isolation & Hub key safety:** The creator's canvas seeds the room and continues saving to their `localStorage` (preserving `hubCtx.key` privately so creator pushes update the linked Hub plan). Joiners work in an isolated in-memory canvas (`suppressLocalStorageRef`) with public `hubMeta` (`key: null`) and get their personal `localStorage` canvas restored on leave.
 - **Sync & multi-user Ctrl pointers (`topic: "plan-sync"`, `lib/planRoom.ts`):** Camera, 2D/3D, SAT, label color, and active tool stay unsynced per user. Map, markers, lines, and imported `.layer` markers/polygons sync via commit-based per-item ops (`marker-upsert`/`delete`, `line-upsert`/`delete`) and chunked snapshots (`plan-snapshot` / `plan-replace` with toast notifications for map/import/load/clear). Holding `Ctrl` over the map suppresses editing clicks and broadcasts each participant's colored pulsing pointer + name pill (matching their avatar ring in `DebriefPanel`, rendered in both `MapClient` and `MapClient3D`); the old `Ctrl` quick-line shortcut was removed. Local dev mock preview supports `?planroom=MOCK` and `?planroom=MOCK&role=guest`.
 
-## Opfor PL (EXPERIMENTAL, website deployed 2026-12-27, mods not published)
+## Opfor PL (EXPERIMENTAL, website deployed 2026-12-28; what is live: `docs/opfor-pl.md`)
 
 A human commands the enemy AI groups from the browser through late, incomplete reports (`/opforpl` in game). **Read `docs/opfor-pl.md` before any work on it**: the user's decisions, current state, what is left, how the website and the game mod work. Keep that file current, not this section.
 
