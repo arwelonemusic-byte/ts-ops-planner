@@ -6,7 +6,8 @@ import { GroupSymbol, HOT_INK, Icon, ROE_COLOR, contactSymbol, type IconName } f
 import { taskText } from "@/components/opfor/OpforGroupList";
 import { FOCUS, Ghost, HOVER, HOVER_DARK, PLATE, Tip } from "@/components/opfor/ui";
 import { silentMinutes, troubleNow, type OpforContact, type OpforGroup } from "@/lib/opforState";
-import { contactName, groupName, men } from "@/lib/opforText";
+import { SHAPES, setShape, type Draft } from "@/lib/opforDraft";
+import { contactName, gameName, groupName, kitLines, men } from "@/lib/opforText";
 import { ROES, type OrderKind, type Roe, type TaskKind } from "@/lib/opforTypes";
 
 const TASKS: { kind: TaskKind; key: string }[] = [
@@ -24,11 +25,27 @@ const WELL = "bg-[#14181a] rounded-[14px]";
 const BUTTON =
   "group relative flex-[1_0_auto] h-10 pl-[10px] pr-3 rounded-[12px] flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-45";
 
-/** Shown while an order waits for its place on the map. */
+/** Shown while an order is being put together on the map. */
 export interface Placing {
-  kind: OrderKind;
+  draft: Draft;
+  /** What to do next. */
   hint: string;
   measure: string | null;
+  /** Nothing is missing, it can go out. */
+  ready: boolean;
+  /** There is a click to take back. */
+  canUndo: boolean;
+}
+
+/** Switches of the order he is putting together; the keys 1 to 3 press them. A vehicle has no pace. */
+export function draftOptions(d: Draft, vehicle: boolean): { icon: IconName; label: string; on: boolean; next: Draft }[] {
+  if (d.kind === "move") {
+    const cycle = { icon: "cycle" as const, label: "opfor.pick.cycle", on: d.cycle, next: { ...d, cycle: !d.cycle } };
+    const slow = { icon: "slow" as const, label: "opfor.pick.slow", on: d.slow, next: { ...d, slow: !d.slow } };
+    return vehicle ? [cycle] : [cycle, slow];
+  }
+  if (d.kind !== "defend") return [];
+  return SHAPES.map((s) => ({ icon: s, label: `opfor.pick.shape.${s}`, on: d.shape === s, next: setShape(d, s) }));
 }
 
 /** What can be done with the thing that is selected on the map. */
@@ -44,7 +61,11 @@ export function OpforCommandBar({
   hotkeys,
   onCommand,
   onRoe,
+  onDraft,
+  onUndo,
+  onSend,
   onCancel,
+  onShowGroup,
   onLost,
   onDismiss,
   onDeselect,
@@ -63,7 +84,12 @@ export function OpforCommandBar({
   hotkeys: boolean;
   onCommand: (kind: OrderKind) => void;
   onRoe: (roe: Roe) => void;
+  onDraft: (d: Draft) => void;
+  onUndo: () => void;
+  onSend: () => void;
   onCancel: () => void;
+  /** Pans the map to a group and selects it. */
+  onShowGroup: (g: OpforGroup) => void;
   onLost: (on: boolean) => void;
   onDismiss: () => void;
   onDeselect: () => void;
@@ -74,6 +100,8 @@ export function OpforCommandBar({
   if (contact) {
     const what = contactName(contact.type, contact.count, locale);
     const title = what[0].toUpperCase() + what.slice(1);
+    // The name is a button, wherever the sentence of the language puts it.
+    const [before, after] = t("opfor.contactBy", { who: "\n", ago: since(contact.at) }).split("\n");
     return (
       <Shell>
         <div className="min-h-11 pl-2 flex items-center gap-[10px]">
@@ -81,7 +109,20 @@ export function OpforCommandBar({
           <img src={contactSymbol(contact.type)} alt="" width={32} height={32} />
           <span className="text-[15px] font-bold">{title}</span>
           <span className="mr-3 text-white/85">
-            {t("opfor.contactBy", { who: contactBy ? groupName(contactBy, locale) : "?", ago: since(contact.at) })}
+            {before}
+            {contactBy ? (
+              <button
+                type="button"
+                title={t("opfor.showGroup")}
+                onClick={() => onShowGroup(contactBy)}
+                className={`rounded-[4px] font-medium text-[#f4db50] underline decoration-[#f4db50]/50 underline-offset-[3px] hover:decoration-[#f4db50] ${FOCUS}`}
+              >
+                {groupName(contactBy, locale)}
+              </button>
+            ) : (
+              "?"
+            )}
+            {after}
           </span>
           <Raised icon="remove" label={t("opfor.dismiss")} onClick={onDismiss} />
           <Ghost icon="close" label={t("opfor.deselect", { who: title })} onClick={onDeselect} />
@@ -103,13 +144,15 @@ export function OpforCommandBar({
   }
 
   const name = groupName(group, locale);
+  const kind = gameName(group.name, locale);
   const trouble = troubleNow(group, now);
   const silent = silentMinutes(group, now);
   const task = taskText(group, t);
   // What he is doing: a refused or impossible order is not it.
   const current: OrderKind | null =
     !group.order || group.order.state === "refused" || group.order.state === "failed" ? null : group.order.kind;
-  const tasks = !group.garrison && !group.vehicle && !group.gone;
+  // In a vehicle they only move.
+  const tasks = group.garrison || group.gone ? [] : TASKS.filter((o) => !group.vehicle || o.kind === "move");
 
   const requests = (
     <div role="group" aria-label={t("opfor.asks")} className={`flex-[1_0_auto] h-11 p-[2px] flex gap-[2px] ${WELL}`}>
@@ -133,29 +176,53 @@ export function OpforCommandBar({
   return (
     <Shell>
       {placing ? (
-        <div role="status" className="min-h-9 pl-[14px] rounded-[15px] bg-[#f4db50] text-[#202427] flex items-center gap-2 whitespace-nowrap">
-          <span className="text-[14px] font-bold truncate">{placing.hint}</span>
-          {placing.measure && <span className="tabular-nums">{placing.measure}</span>}
-          <button
-            type="button"
-            onClick={onCancel}
-            className={`ml-auto h-9 px-[14px] rounded-[15px] flex items-center gap-[6px] font-medium ${HOVER_DARK} ${FOCUS}`}
-          >
-            {t("opfor.pick.cancel")}
-            {hotkeys && <span className="text-[12px]">Esc</span>}
-          </button>
+        // Yellow is what he has to do next: click the map, then give the order.
+        <div
+          className={`min-h-9 pl-[14px] rounded-[15px] flex items-center gap-2 whitespace-nowrap ${
+            placing.ready ? "bg-[#2e3439]" : "bg-[#f4db50] text-[#202427]"
+          }`}
+        >
+          <span role="status" className="min-w-0 text-[14px] font-bold truncate">
+            {placing.hint}
+          </span>
+          {placing.measure && <span className="mr-2 tabular-nums">{placing.measure}</span>}
+          <span className="ml-auto flex">
+            <button
+              type="button"
+              disabled={!placing.canUndo}
+              title={t("opfor.pick.undoTip")}
+              onClick={onUndo}
+              className={`h-9 px-3 rounded-[15px] flex items-center gap-[6px] font-medium disabled:opacity-45 ${placing.ready ? HOVER : HOVER_DARK} ${FOCUS}`}
+            >
+              <Icon name="undo" size={16} stroke={2} />
+              {t("opfor.pick.undo")}
+            </button>
+            <button
+              type="button"
+              onClick={onCancel}
+              className={`h-9 px-[14px] rounded-[15px] flex items-center gap-[6px] font-medium ${placing.ready ? HOVER : HOVER_DARK} ${FOCUS}`}
+            >
+              {t("opfor.pick.cancel")}
+              {hotkeys && <span className="text-[12px]">Esc</span>}
+            </button>
+          </span>
         </div>
       ) : (
         <div className="min-h-9 pl-[6px] flex items-center gap-2 whitespace-nowrap">
           <GroupSymbol group={group} size={30} opacity={group.lost || group.gone ? 0.4 : 1} />
           <span className={`ml-[2px] text-[15px] font-bold ${group.lost ? "line-through" : ""}`}>{name}</span>
+          {kind && !group.gone && (
+            <span title={[kind, ...kitLines(group, locale)].join("\n")} className="min-w-[60px] shrink-[20] truncate font-medium">
+              {kind}
+            </span>
+          )}
           {trouble && (
             <span className="ml-1 flex items-center gap-[6px] font-medium" style={{ color: HOT_INK }}>
               <Icon name="hot" size={18} stroke={2} />
               {t(`opfor.trouble.${trouble}`)}
             </span>
           )}
-          <span className="ml-[6px] min-w-0 flex-1 truncate text-white/85">
+          <span className="ml-[6px] min-w-0 grow truncate text-white/85">
             {group.gone ? (
               t("opfor.goneHint")
             ) : (
@@ -190,10 +257,10 @@ export function OpforCommandBar({
       {/* Orders, ROE, report requests. Two rows where one is too narrow. */}
       {!group.gone && (
         <div className="flex flex-wrap gap-[6px]">
-          {tasks && (
+          {tasks.length > 0 && (
             <div role="group" aria-label={t("opfor.orders")} className={`flex-[1_0_auto] h-11 p-[2px] flex gap-[2px] ${WELL}`}>
-              {TASKS.map((o) => {
-                const armed = placing?.kind === o.kind;
+              {tasks.map((o) => {
+                const armed = placing?.draft.kind === o.kind;
                 return (
                   <button
                     key={o.kind}
@@ -217,11 +284,68 @@ export function OpforCommandBar({
               })}
             </div>
           )}
-          {!group.garrison && <RoePicker key={group.gid} group={group} disabled={closed} onRoe={onRoe} />}
-          {requests}
+          {placing ? (
+            <>
+              <Options draft={placing.draft} vehicle={group.vehicle} hotkeys={hotkeys} onDraft={onDraft} />
+              <button
+                type="button"
+                aria-keyshortcuts="Space"
+                disabled={!placing.ready}
+                onClick={onSend}
+                className={`flex-[1_0_auto] h-11 px-6 rounded-[14px] bg-[#f4db50] text-[#202427] flex items-center justify-center gap-[10px] text-[15px] font-bold whitespace-nowrap disabled:bg-[#2e3439] disabled:text-white/50 ${HOVER_DARK} ${FOCUS}`}
+              >
+                <Icon name="mine" size={20} stroke={2.25} />
+                {t("opfor.pick.send")}
+                <kbd className="font-sans text-[12px] font-medium opacity-70">Space</kbd>
+              </button>
+            </>
+          ) : (
+            <>
+              {!group.garrison && <RoePicker key={group.gid} group={group} disabled={closed} onRoe={onRoe} />}
+              {requests}
+            </>
+          )}
         </div>
       )}
     </Shell>
+  );
+}
+
+/** How a move or a defence is to be done. */
+function Options({
+  draft,
+  vehicle,
+  hotkeys,
+  onDraft,
+}: {
+  draft: Draft;
+  vehicle: boolean;
+  hotkeys: boolean;
+  onDraft: (d: Draft) => void;
+}) {
+  const { t } = useT();
+  const options = draftOptions(draft, vehicle);
+  if (options.length === 0) return null;
+  return (
+    <div role="group" aria-label={t("opfor.pick.options")} className={`flex-[1_0_auto] h-11 p-[2px] flex gap-[2px] ${WELL}`}>
+      {options.map((o, i) => (
+        <button
+          key={o.label}
+          type="button"
+          aria-pressed={o.on}
+          aria-keyshortcuts={String(i + 1)}
+          onClick={() => onDraft(o.next)}
+          className={`${BUTTON} font-medium ${o.on ? "bg-[#4a545c] text-[#f4db50]" : "text-white/85"} ${HOVER} ${FOCUS}`}
+        >
+          <Icon name={o.icon} />
+          {t(o.label)}
+          {hotkeys && <kbd className="font-sans text-[12px] leading-[16px] opacity-70">{i + 1}</kbd>}
+          <Tip side="top">
+            {t(`${o.label}Tip`)} <b>{i + 1}</b>
+          </Tip>
+        </button>
+      ))}
+    </div>
   );
 }
 

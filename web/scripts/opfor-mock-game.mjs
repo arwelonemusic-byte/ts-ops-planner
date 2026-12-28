@@ -92,17 +92,19 @@ function group(s, x, z, men, extra = {}) {
     name: `${s[0]}'${s[1]}`, ...extra,
   };
 }
+const role = (n, name) => Array(n).fill(`#AR-Role_${name}`);
+const SQUAD = [...role(1, "SquadLeader"), ...role(1, "AutomaticRifleman"), ...role(1, "AntiTank"), ...role(1, "AntiTankAssistant"), ...role(1, "SeniorRifleman"), ...role(1, "LightAT")];
 function garrison(place, name, x, z, men) {
   return group([0, 0], x, z, men, { garrison: true, place, name, task: "hold" });
 }
 const groups = [
-  group([1, 1], 5150, 6250, 8),
-  group([1, 2], 5900, 5950, 5),
-  group([1, 3], 5480, 5600, 6),
-  group([2, 1], 4500, 7300, 9),
-  group([2, 2], 5050, 7350, 4, { type: "rec" }),
-  group([2, 3], 4900, 6800, 7, { veh: true }),
-  group([3, 1], 6300, 6700, 6, { type: "at" }),
+  group([1, 1], 5150, 6250, 8, { called: "#AR-Group_Squad", kit: [...SQUAD, ...role(2, "Rifleman")] }),
+  group([1, 2], 5900, 5950, 5, { called: "#AR-Group_PlatoonHQ", kit: [...role(1, "PlatoonLeader"), ...role(1, "PlatoonSergeant"), ...role(1, "RadioOperator"), ...role(1, "Medic"), ...role(1, "Sharpshooter")] }),
+  group([1, 3], 5480, 5600, 6, { type: "mg", called: "#AR-Group_NI_MGTeam", kit: [...role(2, "MachineGunner"), ...role(4, "AssistantMachineGunner")] }),
+  group([2, 1], 4500, 7300, 9, { type: "sni", called: "Duo - Sharpshooters", kit: ["Marksman", "Marksman"] }),
+  group([2, 2], 5050, 7350, 4, { type: "rec", called: "#AR-Group_ReconTeam", kit: role(4, "Scout") }),
+  group([2, 3], 4900, 6800, 7, { veh: true, called: "#AR-Group_NoSuchName", kit: role(7, "Rifleman") }),
+  group([3, 1], 6300, 6700, 6, { type: "med", called: "#AR-Group_MedicalSection", kit: role(6, "Medic") }),
   garrison("#AR-MapLocation_Provins", "provins", 5450, 6020, 11),
   garrison("#AR-MapLocation_Montignac", "montignac", 4760, 7080, 14),
 ];
@@ -199,7 +201,8 @@ function hit(g, n) {
 
 function onOrder(o) {
   const g = groups.find((it) => it.gid === o.gid);
-  const at = o.x || o.z ? ` ${o.x},${o.z}${o.r ? ` r${o.r}` : ""}` : "";
+  const how = `${o.r ? ` r${o.r}` : ""}${o.pts?.length ? ` pts ${o.pts}` : ""}${o.cycle ? " cycle" : ""}${o.slow ? " slow" : ""}${o.dir >= 0 ? ` dir ${o.dir}` : ""}`;
+  const at = o.x || o.z ? ` ${o.x},${o.z}${how}` : "";
   console.log(`[order ${o.seq}] ${g?.name ?? o.gid}: ${o.kind}${at}${o.roe ? ` ${o.roe}` : ""}`);
   if (!g || g.men <= 0 || g.gone || g.fled) return; // silence
   if (o.kind === "checkin") return report(g, "checkin", () => ({}), o.seq);
@@ -215,19 +218,23 @@ function onOrder(o) {
       return { roe: o.roe };
     }, o.seq);
   }
-  if (g.veh) return report(g, "refuse", () => ({ reason: "mounted" }), o.seq);
+  if (g.veh && o.kind !== "move") return report(g, "refuse", () => ({ reason: "mounted" }), o.seq);
   if (o.kind === "defend" && dist(g, o) <= o.r) {
     // Already there: no "moving", only "setting up defence".
     return report(g, "arrived", () => {
-      Object.assign(g, { order: null, target: null, sdUntil: 0, task: "defend" });
+      Object.assign(g, { order: null, target: null, route: [], sdUntil: 0, task: "defend" });
       return { ...here(g), moved: 0 };
     }, o.seq);
   }
   report(g, "ack", () => {
     g.order = o;
     g.sdUntil = 0;
-    g.target = { x: o.x, z: o.z };
-    g.task = { move: "move", withdraw: "move", defend: "move", sd: "search" }[o.kind];
+    // A route is walked point by point; for a line x and z are its middle.
+    g.route = o.kind === "move" && o.pts?.length ? o.pts.flatMap((x, i) => (i % 2 ? [] : [{ x, z: o.pts[i + 1] }])) : [];
+    g.leg = 0;
+    g.lap = 0;
+    g.target = g.route[0] ?? { x: o.x, z: o.z };
+    g.task = o.cycle ? "patrol" : { move: "move", withdraw: "move", defend: "move", sd: "search" }[o.kind];
     return {};
   }, o.seq);
 }
@@ -244,7 +251,7 @@ function step() {
     }
     if (goal) {
       const d = dist(g, goal);
-      const v = (g.fled ? 4 : g.target ? 2.7 : 1.2) * STEP;
+      const v = (g.fled ? 4 : g.veh && g.target ? 9 : g.target && !g.order?.slow ? 2.7 : 1.4) * STEP;
       // DEFEND counts as reached at the edge of its radius, not at the centre.
       const reach = g.order?.kind === "defend" ? g.order.r : v;
       if (d > reach) {
@@ -259,6 +266,12 @@ function step() {
             g.target = g.order = null;
             g.task = "hold";
           }
+        } else if (o.cycle || g.leg < g.route.length - 1) {
+          // On a route: every point is reported, going round only the first one, once a round.
+          if (!o.cycle) report(g, "leg", ((leg) => () => ({ ...here(g), leg }))(g.leg + 1), o.seq);
+          else if (g.leg === 0) report(g, "leg", ((lap) => () => ({ ...here(g), leg: 1, ...(lap ? { lap } : {}) }))(g.lap++), o.seq);
+          g.leg = (g.leg + 1) % g.route.length;
+          g.target = g.route[g.leg];
         } else {
           report(g, "arrived", () => ({ ...here(g), ...(o.kind === "defend" ? { moved: 1 } : {}) }), o.seq);
           g.target = g.order = null;
@@ -350,7 +363,7 @@ newInvite();
 for (const g of groups) {
   send("join", g, {
     gk: g.garrison ? "garrison" : "group", c: g.c, ...(g.garrison ? {} : { p: g.p, s: g.s }),
-    gt: g.type ?? (g.veh ? "veh" : "inf"), place: g.place, veh: g.veh ? 1 : 0, n: g.men, ...here(g),
+    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, veh: g.veh ? 1 : 0, n: g.men, ...here(g),
   });
 }
 setInterval(tick, 1500);

@@ -15,10 +15,16 @@ export const ROES = ["green", "yellow", "red"] as const;
 export type Roe = (typeof ROES)[number];
 
 /** What kind of group it is, for its NATO symbol. */
-export const GROUP_TYPES = ["inf", "rec", "at", "mor", "veh", "arm"] as const;
+export const GROUP_TYPES = ["inf", "rec", "at", "mg", "sni", "med", "mor", "veh", "arm"] as const;
 export type GroupType = (typeof GROUP_TYPES)[number];
 
-export const DEFEND_RADIUS = { min: 20, max: 150, default: 50 } as const;
+export const DEFEND_RADIUS = { min: 10, max: 150, default: 50 } as const;
+/** A defence line, metres from end to end. */
+export const DEFEND_LINE = { min: 10, max: 200 } as const;
+/** A defence that watches one side covers this many degrees of it. */
+export const DEFEND_ARC = 90;
+/** Points of a move or patrol. */
+export const ROUTE_MAX = 10;
 
 /** Lines a group or garrison leader sends. */
 export const REPORT_KINDS = [
@@ -26,6 +32,8 @@ export const REPORT_KINDS = [
   "ack", // order understood (re = order)
   "refuse", // order refused (re, reason)
   "arrived", // reached the ordered point (re)
+  "leg", // reached a point on the way (re, leg) or walked a whole round (re, lap)
+  "skip", // cannot get to a point of the route, leaves it out (re, leg)
   "stuck", // cannot get there (re)
   "clear", // search finished without contact (re)
   "contact", // enemy seen (cid = the leader's own number for this contact)
@@ -54,6 +62,10 @@ export interface OpforData {
   gk?: string;
   /** join: kind of group (GROUP_TYPES), infantry or motorized when missing */
   gt?: string;
+  /** join: what the group is called, a game string key ("#AR-Group_MGTeam") or plain text */
+  name?: string;
+  /** join: what each man is, the same way ("#AR-Role_Medic") */
+  kit?: string[];
   /** join: callsign as company, platoon, squad (1-based) */
   c?: number;
   p?: number;
@@ -77,7 +89,7 @@ export interface OpforData {
   z?: number;
   err?: number; // metres of uncertainty
   act?: string; // engage | hold
-  /** fire: bearing it comes from, -1 = unknown */
+  /** fire: bearing it comes from, -1 = unknown. Defend order: bearing to watch */
   dir?: number;
   /** refuse: pinned | mounted | broken | cannot */
   reason?: string;
@@ -91,6 +103,20 @@ export interface OpforData {
   moved?: number;
   /** Order: defend radius */
   r?: number;
+  /**
+   * Order, flat [x0, z0, x1, z1, ...]. Move: every point of the route when
+   * there are several, x and z are the last one. Defend: the two ends of a
+   * line, x and z are its middle and r reaches past its ends.
+   */
+  pts?: number[];
+  /** Move order: 1 = round and round, until the next order */
+  cycle?: number;
+  /** Move order: 1 = walking, and they stop to fight */
+  slow?: number;
+  /** leg, skip, stuck: number of the point in the route, from 1 */
+  leg?: number;
+  /** leg: rounds finished */
+  lap?: number;
   /** How he sounds: 0 calm, 1 tense, 2 panicked */
   tone?: number;
   /** Picks one of the wordings */

@@ -2,6 +2,7 @@
 
 import { useT } from "@/components/LanguageProvider";
 import type { OpforGroup } from "@/lib/opforState";
+import { gameName } from "@/lib/opforText";
 import type { GroupType, Roe } from "@/lib/opforTypes";
 
 // Icons of the Opfor PL view: 24 x 24 stroke paths, one per meaning, so an
@@ -22,6 +23,13 @@ export const ICON = {
     "M4.6 4.5h14.8A1.6 1.6 0 0 1 21 6.1v9.4a1.6 1.6 0 0 1-1.6 1.6h-8L7.2 21v-3.9H4.6A1.6 1.6 0 0 1 3 15.5V6.1a1.6 1.6 0 0 1 1.6-1.6zM7.5 9h9M7.5 12.8h5.5",
   checkin:
     "M12 10.5V21M8.5 21h7M12 7.5h.01M8.7 11a5 5 0 0 1 0-7M15.3 4a5 5 0 0 1 0 7M5.7 13.8a9 9 0 0 1 0-12.6M18.3 1.2a9 9 0 0 1 0 12.6",
+  // parts of an order
+  cycle: "M20 11.5a8 8 0 0 0-14.2-4.6L3.5 9.5M3.5 4.5v5h5M4 12.5a8 8 0 0 0 14.2 4.6l2.3-2.6M20.5 19.5v-5h-5",
+  slow: "M13.5 5.2a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M8 12l3-3 3 .8.5 3 3 1.7M12.8 9.7l-1.3 5 3 2.8.8 4M11 15.5 8.5 21",
+  round: "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M12 5V2M12 22v-3M5 12H2M22 12h-3",
+  side: "M4 20a8.5 8.5 0 0 1 0-8.5M4 20l8-3.5M4 11.5l8 5M13 11l7-7M14.5 4H20v5.500",
+  line: "M3 18.5h18M12 14V4M8 7.500 12 3.5l4 4",
+  undo: "M8.500 5 4 9.500 8.500 14M4 9.500h10.500a5 5 0 0 1 0 10H9",
   // rules of engagement
   green: bullet(4.6) + bullet(12) + bullet(19.4),
   yellow: bullet(5) + "M21.5 8H11.5M14.5 5l-3 3 3 3M11.5 16h10M18.5 13l3 3-3 3",
@@ -36,6 +44,7 @@ export const ICON = {
   // tools
   groups: "M6.2 3.2 9.4 6.4 6.2 9.6 3 6.4zM6.2 14.4l3.2 3.2-3.2 3.2L3 17.6zM13 6.4h8M13 17.6h8",
   ruler: "M2.8 16.2 16.2 2.8l5 5L7.8 21.2zM6.6 12.4l2.2 2.2M10 9l3 3M13.4 5.6l2.2 2.2",
+  sight: "M2.5 12S6 5.5 12 5.500 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM9.200 12a2.8 2.8 0 1 0 5.600 0a2.8 2.8 0 1 0-5.600 0",
   draw: "M4 20l1-4.6L16.3 4.1a1.9 1.9 0 0 1 2.7 0l.9.9a1.9 1.9 0 0 1 0 2.7L8.6 19zM14.3 6.1l3.6 3.6",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   close: "M6 6l12 12M18 6 6 18",
@@ -93,6 +102,9 @@ const SYMBOL: Record<GroupType, string> = {
   inf: "infantry",
   rec: "recon",
   at: "antiarmor",
+  mg: "machinegun",
+  sni: "sniper",
+  med: "medic",
   mor: "mortar",
   veh: "motorized",
   arm: "armor",
@@ -110,8 +122,8 @@ const HOUSE = "M7 1.5 12.5 6.3H11V12H3V6.3H1.5z";
 export const HOUSE_SVG = `<svg width="14" height="14" viewBox="0 0 14 14" style="position:absolute;left:-7px;top:-8px" fill="#fff" stroke="#5c0f0f" stroke-width="1" aria-hidden="true"><path d="${HOUSE}"/></svg>`;
 
 export function GroupSymbol({ group, size, opacity = 1 }: { group: OpforGroup; size: number; opacity?: number }) {
-  const { t } = useT();
-  const name = t(`opfor.type.${group.garrison ? "gar" : group.type}`);
+  const { t, locale } = useT();
+  const name = gameName(group.name, locale) ?? t(`opfor.type.${group.garrison ? "gar" : group.type}`);
   return (
     <span
       role="img"

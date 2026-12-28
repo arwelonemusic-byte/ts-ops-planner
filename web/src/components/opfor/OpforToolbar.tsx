@@ -6,6 +6,9 @@ import { Icon, type IconName } from "@/components/opfor/icons";
 import { FOCUS, Ghost, HOVER, HOVER_DARK, PANEL, PLATE, SHADOW, Tip } from "@/components/opfor/ui";
 import type { OpforPrefs } from "@/lib/useOpforPrefs";
 
+/** What the next clicks on the map measure: a distance, or what can be seen from a place. */
+export type Measuring = "line" | "radial" | null;
+
 export type OpforPanel = "groups" | "settings" | null;
 
 /** Tools down the left edge. New features get a button here. */
@@ -13,7 +16,7 @@ export function OpforToolbar({
   panel,
   onPanel,
   measuring,
-  onRuler,
+  onMeasure,
   prefs,
   onPrefs,
   linkOk,
@@ -22,8 +25,8 @@ export function OpforToolbar({
 }: {
   panel: OpforPanel;
   onPanel: (p: OpforPanel) => void;
-  measuring: boolean;
-  onRuler: () => void;
+  measuring: Measuring;
+  onMeasure: (m: "line" | "radial") => void;
   prefs: OpforPrefs;
   onPrefs: (p: Partial<OpforPrefs>) => void;
   linkOk: boolean | null;
@@ -49,7 +52,8 @@ export function OpforToolbar({
           on={panel === "groups"}
           onClick={() => onPanel(panel === "groups" ? null : "groups")}
         />
-        <Tool icon="ruler" label={t("opfor.ruler")} hotkey="E" named={names} on={measuring} onClick={onRuler} />
+        <Tool icon="ruler" label={t("opfor.ruler")} hotkey="E" named={names} on={measuring === "line"} onClick={() => onMeasure("line")} />
+        <Tool icon="sight" label={t("opfor.sight")} hotkey="R" named={names} on={measuring === "radial"} onClick={() => onMeasure("radial")} />
         <Tool icon="draw" label={t("opfor.draw")} named={names} />
         <span className="h-px mx-[6px] my-[3px] bg-[#3a4249]" />
         <Tool

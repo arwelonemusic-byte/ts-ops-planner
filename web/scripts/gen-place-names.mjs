@@ -1,6 +1,8 @@
 // Writes src/lib/placeNames.json: the game's map location names in English
 // and Russian, keyed by string id ("AR-MapLocation_Provins"). The Opfor PL
-// mod sends the id, because the game server itself has no language.
+// mod sends the id, because the game server itself has no language. And
+// src/lib/groupNames.json the same way: names of groups ("AR-Group_MGTeam")
+// and of what a soldier is ("AR-Role_MachineGunner").
 //
 //   node scripts/gen-place-names.mjs [<unpacked ReferenceData folder>]
 //
@@ -11,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = process.argv[2] ?? "D:/VSCode_dev/arma-reforger/reference/ReforgerData";
-const out = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/lib/placeNames.json");
+const lib = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/lib");
 
 /** Ids and texts are two parallel lists; a text can continue over lines with a trailing "\". */
 function readTable(lang) {
@@ -43,10 +45,21 @@ function readTable(lang) {
 
 const en = readTable("en_us");
 const ru = readTable("ru_ru");
-const names = {};
-for (const [id, text] of en) {
-  if (!id.includes("MapLocation_") || id.endsWith("-UC") || !text) continue;
-  names[id] = [text, ru.get(id) || text];
+
+function write(file, wanted, extra = {}) {
+  const names = { ...extra };
+  for (const [id, text] of en) {
+    if (!text || !wanted(id)) continue;
+    names[id] = [text, ru.get(id) || text];
+  }
+  writeFileSync(path.join(lib, file), JSON.stringify(names, null, 0).replace(/\],/g, "],\n") + "\n");
+  console.log(`${Object.keys(names).length} names -> ${file}`);
 }
-writeFileSync(out, JSON.stringify(names, null, 0).replace(/\],/g, "],\n") + "\n");
-console.log(`${Object.keys(names).length} places -> ${out}`);
+
+write("placeNames.json", (id) => id.includes("MapLocation_") && !id.endsWith("-UC"));
+write(
+  "groupNames.json",
+  (id) => /^AR-GroupName_.*_Name$/.test(id) || /^AR-Role_/.test(id) || (/^AR-Group_/.test(id) && /(Team|TeamLight|Group|Squad|Section|HQ|Sentry)$/.test(id)),
+  // The game itself has no text for its engineers.
+  Object.fromEntries(["AR-Group_EngineerTeam", "AR-GroupName_dLAND_iENGINEER_aNONE_Name"].map((id) => [id, ["Engineer Team", "Инженерная группа"]])),
+);

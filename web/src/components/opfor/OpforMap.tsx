@@ -1,32 +1,31 @@
 "use client";
 
 import { useMemo, type ComponentProps } from "react";
-import { Circle, CircleMarker, Marker, Polyline } from "react-leaflet";
+import { Circle, CircleMarker, Marker, Polygon, Polyline } from "react-leaflet";
 import L, { type DivIcon } from "leaflet";
 import MapClient from "@/components/MapClient";
 import { useT } from "@/components/LanguageProvider";
 import { HOUSE_SVG, contactSymbol, groupSymbol } from "@/components/opfor/icons";
 import { OpforBubbles, type Insets } from "@/components/opfor/OpforBubbles";
 import type { Locale } from "@/lib/i18n";
-import { fade, troubleNow, type OpforContact, type OpforGroup, type OpforPicture } from "@/lib/opforState";
-import { groupShort } from "@/lib/opforText";
-import type { OpforEntry, TaskKind } from "@/lib/opforTypes";
+import { draftCenter, preview, type Draft, type Point } from "@/lib/opforDraft";
+import {
+  fade,
+  orderPoints,
+  troubleNow,
+  type OpforContact,
+  type OpforGroup,
+  type OpforOrder,
+  type OpforPicture,
+} from "@/lib/opforState";
+import { gameName, groupName, groupShort, kitLines } from "@/lib/opforText";
+import { DEFEND_ARC, type OpforEntry } from "@/lib/opforTypes";
 
 // The Opfor PL's map: the shared 2D map plus one layer drawn from reports.
 // His own troops use the red OPFOR symbols, the players he hears about the
 // blue ones, the same way round as everywhere else in the planner.
 
 export type Selection = { type: "group"; gid: number } | { type: "contact"; key: string } | null;
-
-/** An order being placed on the map. */
-export interface Draft {
-  kind: TaskKind;
-  gid: number;
-  /** defend: centre is set, the radius follows the cursor */
-  center: { x: number; z: number } | null;
-  cursor: { x: number; z: number } | null;
-  r: number;
-}
 
 const GROUP_FADE_MS = 15 * 60_000;
 const CONTACT_FADE_MS = 20 * 60_000;
@@ -63,7 +62,24 @@ function symbol(src: string, size: number, opacity: number, extra = ""): string 
   return `<img src="${src}" alt="" draggable="false" style="position:absolute;left:${-size / 2}px;top:${-size / 2}px;width:${size}px;height:${size}px;max-width:none;opacity:${opacity.toFixed(2)};${extra}">`;
 }
 
-function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l: Locale): string {
+/**
+ * What kind of group it is, while the pointer is on it. Part of the marker and
+ * shown by CSS alone: the marker is drawn anew with every report, a Leaflet
+ * tooltip would lose track of it.
+ */
+function groupCard(g: OpforGroup, l: Locale, kitTitle: string): string {
+  const kind = gameName(g.name, l);
+  if (!kind && g.kit.length === 0) return "";
+  const lines = kitLines(g, l);
+  return (
+    `<div class="opfor-card"><b>${esc(groupName(g, l))}</b>` +
+    (kind ? `<div>${esc(kind)}</div>` : "") +
+    (lines.length ? `<div class="opfor-card-kit"><i>${esc(kitTitle)}</i>${lines.map((s) => `<div>${esc(s)}</div>`).join("")}</div>` : "") +
+    "</div>"
+  );
+}
+
+function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l: Locale, kitTitle: string): string {
   const o = g.lost ? 0.55 : fade(now - g.pos!.at, GROUP_FADE_MS, 0.5);
   const trouble = troubleNow(g, now) !== null;
   const ring = selected
@@ -73,12 +89,14 @@ function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l
     ? '<div style="position:absolute;left:4px;top:-21px;width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:#ff7a1a;color:#202427;border:1.5px solid #202427;font:700 11px/13px var(--font-roboto),system-ui;text-align:center">!</div>'
     : "";
   return (
-    `<div style="position:absolute;width:0;height:0;cursor:pointer">${ring}` +
+    `<div class="opfor-group" style="position:absolute;width:0;height:0;cursor:pointer">${ring}` +
     symbol(groupSymbol(g), 36, o, g.lost ? "filter:grayscale(1);" : "") +
     (g.garrison ? `<div style="opacity:${o.toFixed(2)}">${HOUSE_SVG}</div>` : "") +
     dot +
     label(groupShort(g, l), age, g.lost ? "rgba(255,255,255,.6)" : "#fff") +
-    `<div style="position:absolute;left:-18px;top:-18px;width:36px;height:36px"></div></div>`
+    `<div style="position:absolute;left:-18px;top:-18px;width:36px;height:36px"></div>` +
+    groupCard(g, l, kitTitle) +
+    "</div>"
   );
 }
 
@@ -113,7 +131,7 @@ export interface OpforLayerProps {
 }
 
 function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft, interactive }: OpforLayerProps) {
-  const { locale } = useT();
+  const { t, locale } = useT();
   const { groups, contacts } = picture;
   // A fresh report needs no age on the map.
   const age = (at: number) => (now - at < 60_000 ? "" : ago(at));
@@ -122,7 +140,6 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
     [contacts, now],
   );
   const drafting = draft && picture.byId.get(draft.gid);
-  const draftTo = draft ? (draft.center ?? draft.cursor) : null;
 
   return (
     <>
@@ -146,8 +163,7 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
       {/* Where each group was told to go, from where it last said it was. */}
       {groups.map((g) => {
         const o = g.order;
-        if (!o || g.lost || g.gone || o.data.x === undefined || o.data.z === undefined) return null;
-        const to = { x: o.data.x, z: o.data.z };
+        if (!o || g.lost || g.gone) return null;
         const going = o.state === "sent" || o.state === "acked";
         const selected = selection?.type === "group" && selection.gid === g.gid;
         if (!going && !(o.kind === "defend" && o.state === "done")) return null;
@@ -155,25 +171,15 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
         return (
           <OrderShape
             key={`o-${g.gid}`}
-            from={going ? g.pos : null}
-            to={to}
-            radius={o.kind === "defend" ? (o.data.r ?? 50) : null}
+            shape={sentShape(o, going)}
+            from={going && !(o.data.cycle && (o.leg > 0 || (g.pos && g.pos.at > o.at))) ? g.pos : null}
             opacity={strength}
             selected={selected}
           />
         );
       })}
 
-      {drafting && draftTo && (
-        <OrderShape
-          key={`draft-${draft.center ? "r" : "p"}`}
-          from={drafting.pos}
-          to={draftTo}
-          radius={draft.kind === "defend" ? draft.r : null}
-          opacity={1}
-          selected
-        />
-      )}
+      {drafting && <OrderShape key="draft" shape={draftShape(draft)} from={drafting.pos} opacity={1} selected />}
 
       {shown.map((c) => (
         <Marker
@@ -196,7 +202,8 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
             position={ll(g.pos)}
             interactive={interactive}
             zIndexOffset={selected ? 1000 : 0}
-            icon={icon(groupHtml(g, selected, now, age(g.pos.at), locale))}
+            icon={icon(groupHtml(g, selected, now, age(g.pos.at), locale, t("opfor.kit")))}
+            riseOnHover
             eventHandlers={{ click: () => onSelect({ type: "group", gid: g.gid }) }}
           />
         );
@@ -213,41 +220,129 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
   );
 }
 
+/** An order as the map draws it, sent or still being put together. */
+interface Shape {
+  /** Route, target, or the two ends of a defence line. */
+  pts: Point[];
+  /** Number of the first point: the ones before it are behind him. */
+  first: number;
+  line: boolean;
+  cycle: boolean;
+  slow: boolean;
+  center: Point | null;
+  r: number | null;
+  dir: number | null;
+}
+
+function sentShape(o: OpforOrder, going: boolean): Shape {
+  const d = o.data;
+  const line = o.kind === "defend" && !!d.pts;
+  const all = orderPoints(d);
+  const passed = going && !d.cycle ? Math.min(o.leg, all.length - 1) : 0;
+  return {
+    pts: all.slice(passed),
+    first: passed + 1,
+    line,
+    cycle: !!d.cycle,
+    slow: !!d.slow,
+    center: d.x === undefined || d.z === undefined ? null : { x: d.x, z: d.z },
+    r: o.kind === "defend" && !line ? (d.r ?? 50) : null,
+    dir: o.kind === "defend" ? (d.dir ?? null) : null,
+  };
+}
+
+function draftShape(draft: Draft): Shape {
+  const d = preview(draft);
+  const { cycle, slow, r, dir } = d;
+  return { pts: d.pts, first: 1, line: d.kind === "defend" && d.shape === "line", cycle, slow, center: draftCenter(d), r, dir };
+}
+
+/** The place `m` metres from p in that direction. */
+const off = (p: Point, deg: number, m: number): Point => ({
+  x: p.x + Math.sin((deg * Math.PI) / 180) * m,
+  z: p.z + Math.cos((deg * Math.PI) / 180) * m,
+});
+
+const number = (n: number, color: string) =>
+  icon(
+    `<div style="position:absolute;left:-9px;top:-9px;width:18px;height:18px;box-sizing:border-box;border-radius:50%;background:${color};border:1.5px solid #202427;color:#202427;font:700 11px/15px var(--font-roboto),system-ui;text-align:center">${n}</div>`,
+  );
+
 function OrderShape({
+  shape,
   from,
-  to,
-  radius,
   opacity,
   selected,
 }: {
-  from: { x: number; z: number } | null;
-  to: { x: number; z: number };
-  radius: number | null;
+  shape: Shape;
+  from: Point | null;
   opacity: number;
   selected: boolean;
 }) {
-  const style = {
-    color: selected ? YELLOW : "#ffffff",
-    opacity,
-    weight: selected ? 2.5 : 2,
-    interactive: false,
-  };
+  const { pts, line, center, r, dir } = shape;
+  const color = selected ? YELLOW : "#ffffff";
+  const style = { color, opacity, weight: selected ? 2.5 : 2, interactive: false };
+  // Walking is dotted, running is dashed.
+  const way = { ...style, fill: false, dashArray: shape.slow ? "1 8" : "8 7", weight: style.weight + (shape.slow ? 1.5 : 0) };
+  if (pts.length === 0) return null;
+  const many = !line && (pts.length > 1 || shape.first > 1);
+  // Lines are drawn from the middle, areas from the rim.
+  const reach = center && dir !== null ? (line ? Math.max(25, dist(pts) * 0.4) : (r ?? 0) * 1.35) : 0;
+
   return (
     <>
-      {from && <Polyline positions={[ll(from), ll(to)]} pathOptions={{ ...style, dashArray: "8 7" }} />}
-      {radius !== null && (
+      {from && <Polyline positions={[ll(from), ll(line && center ? center : pts[0])]} pathOptions={way} />}
+      {!line && pts.length > 1 && (
+        <Polyline positions={(shape.cycle ? [...pts, pts[0]] : pts).map(ll)} pathOptions={way} />
+      )}
+      {line && pts.length > 1 && (
+        <Polyline positions={pts.map(ll)} pathOptions={{ ...style, weight: 6, lineCap: "round" }} />
+      )}
+      {r !== null && center && (
         <Circle
-          center={ll(to)}
-          radius={radius}
-          pathOptions={{ ...style, fillColor: style.color, fillOpacity: 0.1 }}
+          center={ll(center)}
+          radius={r}
+          pathOptions={{ ...style, fillColor: color, fillOpacity: dir === null ? 0.1 : 0.05 }}
         />
       )}
-      <CircleMarker
-        center={ll(to)}
-        radius={5}
-        pathOptions={{ ...style, color: "#202427", weight: 1.5, fillColor: style.color, fillOpacity: opacity }}
-      />
+      {r !== null && center && dir !== null && (
+        <Polygon
+          positions={[center, ...Array.from({ length: 13 }, (_, i) => off(center, dir + (i / 12 - 0.5) * DEFEND_ARC, r))].map(ll)}
+          pathOptions={{ ...style, stroke: false, fillColor: color, fillOpacity: 0.25 }}
+        />
+      )}
+      {center && dir !== null && (
+        <Watch from={line ? center : off(center, dir, r ?? 0)} tip={off(center, dir, reach)} dir={dir} style={style} />
+      )}
+      {pts.map((p, i) =>
+        many && selected ? (
+          <Marker key={i} position={ll(p)} interactive={false} opacity={opacity} icon={number(shape.first + i, color)} />
+        ) : (
+          <CircleMarker
+            key={i}
+            center={ll(p)}
+            radius={line ? 4 : 5}
+            pathOptions={{ ...style, color: "#202427", weight: 1.5, fillColor: color, fillOpacity: opacity }}
+          />
+        ),
+      )}
     </>
+  );
+}
+
+const dist = (pts: Point[]) => (pts.length < 2 ? 0 : Math.hypot(pts[1].x - pts[0].x, pts[1].z - pts[0].z));
+
+/** Arrow in the direction they watch, in metres like everything else here. */
+function Watch({ from, tip, dir, style }: { from: Point; tip: Point; dir: number; style: L.PathOptions }) {
+  const head = Math.max(5, Math.hypot(tip.x - from.x, tip.z - from.z) * 0.3);
+  return (
+    <Polyline
+      positions={[
+        [ll(from), ll(tip)],
+        [ll(off(tip, dir + 145, head)), ll(tip), ll(off(tip, dir - 145, head))],
+      ]}
+      pathOptions={{ ...style, fill: false }}
+    />
   );
 }
 

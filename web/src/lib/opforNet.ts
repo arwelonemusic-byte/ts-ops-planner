@@ -1,11 +1,13 @@
 import { hasDatabase, sql } from "@/lib/db";
 import { hashToken, type ClaimResult } from "@/lib/plNet";
 import {
+  DEFEND_LINE,
   DEFEND_RADIUS,
   GROUP_TYPES,
   ORDER_KINDS,
   REPORT_KINDS,
   ROES,
+  ROUTE_MAX,
   SYS_KINDS,
   type OpforData,
   type OpforDir,
@@ -62,12 +64,18 @@ export interface OpforSyncResult {
     z: number;
     r: number;
     roe: string;
+    pts: number[];
+    cycle: number;
+    slow: number;
+    dir: number;
   }[];
 }
 
 const INBOX_BATCH = 20;
 const OUTBOX_MAX = 100;
 const COORD_MAX = 32768;
+/** Men of a group whose role is kept. */
+const KIT_MAX = 40;
 
 // ---------------------------------------------------------------------------
 // Input cleaning
@@ -96,6 +104,8 @@ const INT_FIELDS: Record<string, [number, number]> = {
   dir: [-1, 360],
   mood: [0, 1],
   moved: [0, 1],
+  leg: [1, ROUTE_MAX],
+  lap: [1, 100_000],
   tone: [0, 2],
   v: [0, 1_000_000],
 };
@@ -109,9 +119,15 @@ const WORD_FIELDS: Record<string, readonly string[]> = {
   roe: ROES,
 };
 
+/** One line of printable text, undefined when there is none. */
+function text(v: unknown, max: number): string | undefined {
+  if (typeof v !== "string") return undefined;
+  return v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) || undefined;
+}
+
 /** Keeps known fields only, so a mod mistake can't push the truth to the PL. */
 function cleanData(raw: unknown): OpforData {
-  const out: Record<string, number | string> = {};
+  const out: Record<string, number | string | string[]> = {};
   if (!raw || typeof raw !== "object") return {};
   const o = raw as Record<string, unknown>;
   for (const [k, [min, max]] of Object.entries(INT_FIELDS)) {
@@ -121,9 +137,13 @@ function cleanData(raw: unknown): OpforData {
   for (const [k, words] of Object.entries(WORD_FIELDS)) {
     if (typeof o[k] === "string" && words.includes(o[k])) out[k] = o[k];
   }
-  if (typeof o.place === "string") {
-    const place = o.place.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
-    if (place) out.place = place;
+  const place = text(o.place, 80);
+  if (place) out.place = place;
+  const name = text(o.name, 80);
+  if (name) out.name = name;
+  if (Array.isArray(o.kit)) {
+    const kit = o.kit.slice(0, KIT_MAX).flatMap((v) => text(v, 60) ?? []);
+    if (kit.length) out.kit = kit;
   }
   return out as OpforData;
 }
@@ -168,6 +188,13 @@ export interface NewOrder {
   data: OpforData;
 }
 
+/** Flat list of points, null when it is not one. */
+function points(raw: unknown, max: number): number[] | null {
+  if (!Array.isArray(raw) || raw.length < 4 || raw.length > max * 2 || raw.length % 2) return null;
+  const out = raw.map((v) => int(v, 0, COORD_MAX));
+  return out.includes(undefined) ? null : (out as number[]);
+}
+
 /** Validates an order from the browser; a string is the error code. */
 export function parseOrder(raw: unknown): NewOrder | string {
   if (!raw || typeof raw !== "object") return "invalid";
@@ -177,12 +204,36 @@ export function parseOrder(raw: unknown): NewOrder | string {
   const gid = int(o.gid, 1, 1_000_000);
   if (gid === undefined) return "group";
   const data: OpforData = {};
-  if (kind === "move" || kind === "defend" || kind === "sd" || kind === "withdraw") {
+  if (kind === "move" && o.pts !== undefined) {
+    const pts = points(o.pts, ROUTE_MAX);
+    if (!pts) return "position";
+    data.pts = pts;
+    [data.x, data.z] = pts.slice(-2);
+    if (o.cycle === 1) data.cycle = 1;
+  } else if (kind === "defend" && o.pts !== undefined) {
+    const pts = points(o.pts, 2);
+    if (!pts) return "position";
+    const [x0, z0, x1, z1] = pts;
+    const length = Math.hypot(x1 - x0, z1 - z0);
+    if (length < DEFEND_LINE.min - 1 || length > DEFEND_LINE.max + 1) return "length";
+    data.pts = pts;
+    data.x = Math.round((x0 + x1) / 2);
+    data.z = Math.round((z0 + z1) / 2);
+    data.r = Math.round(length / 2) + 15;
+  } else if (kind === "move" || kind === "defend" || kind === "sd" || kind === "withdraw") {
     data.x = int(o.x, 0, COORD_MAX);
     data.z = int(o.z, 0, COORD_MAX);
     if (data.x === undefined || data.z === undefined) return "position";
   }
+  if (kind === "move" && o.slow === 1) data.slow = 1;
   if (kind === "defend") {
+    data.dir = int(o.dir, 0, 360);
+    if (data.dir === undefined) {
+      if (data.pts) return "direction"; // a line has a front
+      delete data.dir;
+    }
+  }
+  if (kind === "defend" && !data.pts) {
     const r = int(o.r, 0, 10_000) ?? DEFEND_RADIUS.default;
     data.r = Math.min(DEFEND_RADIUS.max, Math.max(DEFEND_RADIUS.min, r));
   }
@@ -207,6 +258,10 @@ function toInbox(e: { seq: number; gid: number; kind: string; data: OpforData })
     z: e.data.z ?? 0,
     r: e.data.r ?? 0,
     roe: e.data.roe ?? "",
+    pts: e.data.pts ?? [],
+    cycle: e.data.cycle ?? 0,
+    slow: e.data.slow ?? 0,
+    dir: e.data.dir ?? -1,
   };
 }
 

@@ -1,13 +1,35 @@
 import type { Locale } from "@/lib/i18n";
+import groupNames from "@/lib/groupNames.json";
 import placeNames from "@/lib/placeNames.json";
 import type { OpforData, OpforEntry } from "@/lib/opforTypes";
-import type { OpforGroup } from "@/lib/opforState";
+import { orderName, orderPoints, type OpforGroup } from "@/lib/opforState";
 
 // Words the radio traffic. The game sends type, tone and values; the
 // sentences live here, so they exist in both languages and can be improved
 // without publishing the mod.
 
 const NAMES = placeNames as unknown as Record<string, [string, string]>;
+
+const GROUP_NAMES = groupNames as unknown as Record<string, [string, string]>;
+
+/** "Machine Gun Team", "Medic". Null when the game has no text for the key; a mod's plain text stays as it is. */
+export function gameName(name: string | null | undefined, l: Locale): string | null {
+  if (!name) return null;
+  if (!name.startsWith("#")) return name;
+  return GROUP_NAMES[name.slice(1)]?.[l === "ru" ? 1 : 0] ?? null;
+}
+
+/** The same inside a sentence: "machine gun team", but "platoon HQ". */
+function inSentence(name: string): string {
+  return name.replace(/\p{L}+/gu, (w) => (w.length > 1 && w === w.toUpperCase() ? w : w.toLowerCase()));
+}
+
+/** "2 × Rifleman", one entry per role. */
+export const kitLines = (g: Pick<OpforGroup, "kit">, l: Locale) =>
+  g.kit.flatMap(({ role, n }) => {
+    const name = gameName(role, l);
+    return name ? [`${n} × ${name}`] : [];
+  });
 
 const COMPANY: Record<Locale, string[]> = {
   en: ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"],
@@ -48,13 +70,16 @@ export function groupShort(g: Who, l: Locale): string {
   return g.c === 2 ? num : `${COMPANY[l][(g.c - 1) % COMPANY[l].length][0]} ${num}`;
 }
 
-const PL_NAME: Record<Locale, string> = { en: "Bravo-6", ru: "Браво-6" };
+const PL_NAME: Record<Locale, string> = { en: "HQ", ru: "Штаб" };
 
 const COMPASS: Record<Locale, string[]> = {
   en: ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"],
   ru: ["с севера", "с северо-востока", "с востока", "с юго-востока", "с юга", "с юго-запада", "с запада", "с северо-запада"],
 };
 const compass = (deg: number, l: Locale) => COMPASS[l][Math.round(deg / 45) % 8];
+/** Where they look, not where something comes from. */
+const LOOK_RU = ["север", "северо-восток", "восток", "юго-восток", "юг", "юго-запад", "запад", "северо-запад"];
+export const lookName = (deg: number, l: Locale) => (l === "ru" ? LOOK_RU : COMPASS.en)[Math.round(deg / 45) % 8];
 
 function menEn(n: number) {
   return n === 1 ? "1 man" : `${n} men`;
@@ -95,12 +120,15 @@ interface Args {
   mood: string;
   reason: string;
   n: string;
+  leg: string; // "2 of 4"
+  watch: string; // ", watching north"
+  kind: string; // ", machine gun team"
 }
 /** One list per tone: calm, tense, panicked. A missing tone uses the one before it. */
 type Lines = Record<string, Line[][]>;
 
 const EN: Lines = {
-  join: [[(a) => `${a.pl}, this is ${a.me}, on the net. Position ${a.here}, ${a.n}.`]],
+  join: [[(a) => `${a.pl}, this is ${a.me}${a.kind}, on the net. Position ${a.here}, ${a.n}.`]],
   ack: [
     [(a) => `${a.pl}, this is ${a.me}, ${a.task}.`, (a) => `${a.me}, copy, ${a.task}.`],
     [(a) => `${a.short}, copy, ${a.task}.`, (a) => `${a.short}, roger. ${a.task}.`],
@@ -113,12 +141,29 @@ const EN: Lines = {
   // DEFEND: he reports moving (ack), then this once inside the radius. Already
   // inside it when the order comes: no ack, only the second line.
   defending: [
-    [(a) => `${a.pl}, this is ${a.me}, reached ${a.at}, setting up defence.`, (a) => `${a.me}, we've reached ${a.at}. Setting up defence.`],
-    [(a) => `${a.short}, we're at ${a.at}, digging in!`],
+    [(a) => `${a.pl}, this is ${a.me}, reached ${a.at}, setting up defence${a.watch}.`, (a) => `${a.me}, we've reached ${a.at}. Setting up defence${a.watch}.`],
+    [(a) => `${a.short}, we're at ${a.at}, digging in${a.watch}!`],
   ],
   defendingHere: [
-    [(a) => `${a.pl}, this is ${a.me}, in position at ${a.at}, setting up defence.`, (a) => `${a.me}, we're already at ${a.at}. Setting up defence.`],
-    [(a) => `${a.short}, already at ${a.at}, digging in!`],
+    [(a) => `${a.pl}, this is ${a.me}, in position at ${a.at}, setting up defence${a.watch}.`, (a) => `${a.me}, we're already at ${a.at}. Setting up defence${a.watch}.`],
+    [(a) => `${a.short}, already at ${a.at}, digging in${a.watch}!`],
+  ],
+  // On a route: a point on the way, the first point of a patrol, a whole round.
+  leg: [
+    [(a) => `${a.pl}, this is ${a.me}, point ${a.leg} reached, ${a.at}. Moving on.`, (a) => `${a.me}, at point ${a.leg}, ${a.at}, moving on.`],
+    [(a) => `${a.short}, point ${a.leg}, ${a.at}, pushing on!`],
+  ],
+  skip: [
+    [(a) => `${a.pl}, this is ${a.me}, can't get to point ${a.leg}, ${a.at}. Leaving it out, moving on.`],
+    [(a) => `${a.short}, no way to point ${a.leg}, ${a.at}, moving on!`],
+  ],
+  patrolStart: [
+    [(a) => `${a.pl}, this is ${a.me}, at ${a.at}, starting our round.`, (a) => `${a.me}, reached the route at ${a.at}. Patrol under way.`],
+    [(a) => `${a.short}, at ${a.at}, starting the round!`],
+  ],
+  patrolLap: [
+    [(a) => `${a.pl}, this is ${a.me}, round finished, back at ${a.at}. Going again.`, (a) => `${a.me}, completed a round, at ${a.at}. Continuing.`],
+    [(a) => `${a.short}, round done, at ${a.at}, carrying on!`],
   ],
   arrived: [
     [(a) => `${a.pl}, this is ${a.me}, reached ${a.at}.`, (a) => `${a.me}, in position at ${a.at}.`],
@@ -166,7 +211,7 @@ const EN: Lines = {
 };
 
 const RU: Lines = {
-  join: [[(a) => `${a.pl}, я ${a.me}, на связи. Нахожусь в ${a.here}, ${a.n}.`]],
+  join: [[(a) => `${a.pl}, я ${a.me}${a.kind}, на связи. Нахожусь в ${a.here}, ${a.n}.`]],
   ack: [
     [(a) => `${a.pl}, я ${a.me}, ${a.task}.`, (a) => `${a.me}, принял, ${a.task}.`],
     [(a) => `${a.short}, принял, ${a.task}.`, (a) => `${a.short}, понял. ${a.task}.`],
@@ -177,12 +222,28 @@ const RU: Lines = {
     [(a) => `${a.short}, не можем! ${a.reason}!`],
   ],
   defending: [
-    [(a) => `${a.pl}, я ${a.me}, вышли в ${a.at}, занимаем оборону.`, (a) => `${a.me}, мы в ${a.at}. Занимаем оборону.`],
-    [(a) => `${a.short}, дошли до ${a.at}, закрепляемся!`],
+    [(a) => `${a.pl}, я ${a.me}, вышли в ${a.at}, занимаем оборону${a.watch}.`, (a) => `${a.me}, мы в ${a.at}. Занимаем оборону${a.watch}.`],
+    [(a) => `${a.short}, дошли до ${a.at}, закрепляемся${a.watch}!`],
   ],
   defendingHere: [
-    [(a) => `${a.pl}, я ${a.me}, мы на месте, ${a.at}, занимаем оборону.`, (a) => `${a.me}, уже в ${a.at}. Занимаем оборону.`],
-    [(a) => `${a.short}, уже в ${a.at}, закрепляемся!`],
+    [(a) => `${a.pl}, я ${a.me}, мы на месте, ${a.at}, занимаем оборону${a.watch}.`, (a) => `${a.me}, уже в ${a.at}. Занимаем оборону${a.watch}.`],
+    [(a) => `${a.short}, уже в ${a.at}, закрепляемся${a.watch}!`],
+  ],
+  leg: [
+    [(a) => `${a.pl}, я ${a.me}, прошли точку ${a.leg}, ${a.at}. Идём дальше.`, (a) => `${a.me}, точка ${a.leg}, ${a.at}, продолжаем движение.`],
+    [(a) => `${a.short}, точка ${a.leg}, ${a.at}, идём дальше!`],
+  ],
+  skip: [
+    [(a) => `${a.pl}, я ${a.me}, к точке ${a.leg}, ${a.at}, не пройти. Пропускаем её, идём дальше.`],
+    [(a) => `${a.short}, к точке ${a.leg}, ${a.at}, не пройти, идём дальше!`],
+  ],
+  patrolStart: [
+    [(a) => `${a.pl}, я ${a.me}, вышли на маршрут, ${a.at}, начинаем обход.`, (a) => `${a.me}, мы в ${a.at}. Начинаем обход.`],
+    [(a) => `${a.short}, в ${a.at}, начинаем обход!`],
+  ],
+  patrolLap: [
+    [(a) => `${a.pl}, я ${a.me}, обход закончили, снова в ${a.at}. Идём на следующий круг.`, (a) => `${a.me}, круг пройден, мы в ${a.at}. Продолжаем.`],
+    [(a) => `${a.short}, круг пройден, ${a.at}, продолжаем!`],
   ],
   arrived: [
     [(a) => `${a.pl}, я ${a.me}, вышли в ${a.at}.`, (a) => `${a.me}, на месте, ${a.at}.`],
@@ -232,7 +293,10 @@ const RU: Lines = {
 const ACK: Record<Locale, Record<string, string>> = {
   en: {
     move: "moving",
+    "move.slow": "moving at a walk",
+    patrol: "moving to the route",
     defend: "moving to the defence point",
+    "defend.line": "moving to the defence line",
     sd: "going in",
     withdraw: "pulling back",
     "roe.green": "free to engage",
@@ -242,7 +306,10 @@ const ACK: Record<Locale, Record<string, string>> = {
   },
   ru: {
     move: "выдвигаемся",
-    defend: "выдвигаемся на рубеж обороны",
+    "move.slow": "выдвигаемся шагом",
+    patrol: "выходим на маршрут",
+    defend: "выдвигаемся на место обороны",
+    "defend.line": "выдвигаемся на рубеж обороны",
     sd: "идём на штурм",
     withdraw: "отходим",
     "roe.green": "огонь свободный",
@@ -289,6 +356,12 @@ const cap = (s: string) => {
   return s.replace(/(^|[.!?]\s+)(\p{Ll})/gu, (_, a: string, b: string) => a + b.toUpperCase());
 };
 
+function ackName(order: OpforEntry): string {
+  const name = orderName(order.kind, order.data);
+  if (name === "move" && order.data.slow) return "move.slow";
+  return name === "defend" && order.data.pts ? "defend.line" : name;
+}
+
 /** The sentence a leader says. `order` is what he answers, when he answers something. */
 export function wordReport(
   e: OpforEntry,
@@ -300,15 +373,20 @@ export function wordReport(
   const kind =
     e.kind === "arrived" && order?.kind === "defend"
       ? d.moved === 0 ? "defendingHere" : "defending"
-      : e.kind;
+      : e.kind === "leg" && order?.data.cycle
+        ? d.lap ? "patrolLap" : "patrolStart"
+        : e.kind;
   const table = (l === "ru" ? RU : EN)[kind];
   if (!table) return "";
   const tone = Math.min(d.tone ?? 0, table.length - 1);
   const lines = table[tone];
   const ru = l === "ru";
 
-  const target =
-    d.x !== undefined && d.z !== undefined
+  const route = order ? orderPoints(order.data) : [];
+  const point = d.leg === undefined ? undefined : route[d.leg - 1];
+  const target = point
+    ? grid(point.x, point.z)
+    : d.x !== undefined && d.z !== undefined
       ? grid(d.x, d.z)
       : order?.data.x !== undefined && order.data.z !== undefined
         ? grid(order.data.x, order.data.z)
@@ -319,8 +397,9 @@ export function wordReport(
       : g.pos
         ? grid(g.pos.x, g.pos.z)
         : "?";
-  const ackKey = order?.kind === "roe" ? `roe.${order.data.roe}` : (order?.kind ?? "");
+  const ackKey = !order ? "" : order.kind === "roe" ? `roe.${order.data.roe}` : ackName(order);
   const n = d.n;
+  const called = gameName(d.name, l);
   const args: Args = {
     me: groupName(g, l),
     short: g.garrison ? groupName(g, l) : `${g.p}'${g.s}`,
@@ -342,6 +421,9 @@ export function wordReport(
     mood: d.mood === 1 ? (ru ? ", люди на пределе" : ", the men are shaken") : "",
     reason: REASON[l][d.reason ?? "cannot"] ?? REASON[l].cannot,
     n: n === undefined ? (ru ? "численность неизвестна" : "strength unknown") : men(n, l),
+    kind: !called ? "" : `, ${d.name!.startsWith("#") ? inSentence(called) : called}`,
+    leg: `${d.leg ?? "?"} ${ru ? "из" : "of"} ${route.length || "?"}`,
+    watch: order?.data.dir === undefined ? "" : `, ${ru ? "смотрим на" : "watching"} ${lookName(order.data.dir, l)}`,
   };
   return cap(lines[(d.v ?? e.seq) % lines.length](args));
 }
@@ -350,10 +432,19 @@ export function wordReport(
 export function wordOrder(e: OpforEntry, g: Who, l: Locale): string {
   const d = e.data;
   const at = d.x !== undefined && d.z !== undefined ? grid(d.x, d.z) : "";
+  const pts = orderPoints(d).map((p) => grid(p.x, p.z));
+  const [pace, look] =
+    l === "ru"
+      ? [d.slow ? "шагом " : "", d.dir === undefined ? "" : `, наблюдение на ${lookName(d.dir, l)}`]
+      : [d.slow ? " at a walk" : "", d.dir === undefined ? "" : `, watch ${lookName(d.dir, l)}`];
+  // A long route is easier to see on the map than to read.
+  const list = pts.length <= 4 ? pts.join(", ") : `${pts.slice(0, 2).join(", ")} … ${pts[pts.length - 1]}`;
+  const via = pts.length <= 4 ? pts.slice(0, -1).join(", ") : pts.length - 1;
   const head = l === "ru" ? `${groupName(g, l)}, я ${PL_NAME.ru}, ` : `${groupName(g, l)}, this is ${PL_NAME.en}, `;
   const EN_ORDER: Record<string, string> = {
-    move: `move to grid ${at}.`,
-    defend: `defend grid ${at}, radius ${d.r} m.`,
+    move: pts.length > 1 ? `move${pace} to grid ${at} via ${via}${pts.length > 4 ? " points" : ""}.` : `move${pace} to grid ${at}.`,
+    patrol: `patrol${pace}, round and round: ${list}.`,
+    defend: d.pts ? `defend the line ${pts.join(" to ")}${look}.` : `defend grid ${at}, radius ${d.r} m${look}.`,
     sd: `assault grid ${at}.`,
     withdraw: `break contact, withdraw to grid ${at}.`,
     "roe.green": "fire at will.",
@@ -363,8 +454,9 @@ export function wordOrder(e: OpforEntry, g: Who, l: Locale): string {
     checkin: "radio check.",
   };
   const RU_ORDER: Record<string, string> = {
-    move: `выдвигайтесь в квадрат ${at}.`,
-    defend: `оборона, квадрат ${at}, радиус ${d.r} м.`,
+    move: pts.length > 1 ? `выдвигайтесь ${pace}в квадрат ${at} через ${via}${pts.length > 4 ? " точек" : ""}.` : `выдвигайтесь ${pace}в квадрат ${at}.`,
+    patrol: `патрулируйте ${pace}по кругу: ${list}.`,
+    defend: d.pts ? `оборона по линии ${pts.join(" – ")}${look}.` : `оборона, квадрат ${at}, радиус ${d.r} м${look}.`,
     sd: `штурм, квадрат ${at}.`,
     withdraw: `выходите из боя, отход в квадрат ${at}.`,
     "roe.green": "огонь по готовности.",
@@ -373,6 +465,6 @@ export function wordOrder(e: OpforEntry, g: Who, l: Locale): string {
     sitrep: "доложите обстановку.",
     checkin: "проверка связи.",
   };
-  const key = e.kind === "roe" ? `roe.${d.roe}` : e.kind;
+  const key = e.kind === "roe" ? `roe.${d.roe}` : orderName(e.kind, d);
   return head + ((l === "ru" ? RU_ORDER : EN_ORDER)[key] ?? "");
 }

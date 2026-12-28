@@ -25,6 +25,11 @@ export interface OrderInput {
   x?: number;
   z?: number;
   r?: number;
+  /** Route of a move or the two ends of a defence line, see OpforData */
+  pts?: number[];
+  cycle?: 1;
+  slow?: 1;
+  dir?: number;
   roe?: Roe;
 }
 

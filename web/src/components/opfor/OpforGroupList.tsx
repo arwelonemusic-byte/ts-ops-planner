@@ -6,19 +6,28 @@ import { GroupSymbol, HOT_INK, Icon, ROE_COLOR } from "@/components/opfor/icons"
 import type { Selection } from "@/components/opfor/OpforMap";
 import { ToolPanel } from "@/components/opfor/OpforToolbar";
 import { FOCUS, HOVER } from "@/components/opfor/ui";
-import { silentMinutes, troubleNow, type OpforGroup, type OpforPicture } from "@/lib/opforState";
-import { groupName, men } from "@/lib/opforText";
+import { orderName, orderPoints, silentMinutes, troubleNow, type OpforGroup, type OpforOrder, type OpforPicture } from "@/lib/opforState";
+import { gameName, groupName, men } from "@/lib/opforText";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
-/** "Move, under way" as far as the PL knows; null for a garrison, which has no orders. */
+/** "Move, under way" as far as the PL knows, "in a vehicle" first; null for a garrison, which has no orders. */
 export function taskText(g: OpforGroup, t: T): string | null {
   if (g.garrison) return null;
-  if (g.vehicle) return t("opfor.vehicle");
-  if (!g.order) return t("opfor.noOrder");
+  if (g.vehicle) return g.order ? `${t("opfor.vehicle")} · ${orderText(g.order, t)}` : t("opfor.vehicle");
+  return g.order ? orderText(g.order, t) : t("opfor.noOrder");
+}
+
+function orderText(order: OpforOrder, t: T): string {
   // A finished DEFEND is not over: he holds that ground until the next order.
-  const state = g.order.kind === "defend" && g.order.state === "done" ? "holding" : g.order.state;
-  return `${t(`opfor.order.${g.order.kind}`)}, ${t(`opfor.state.${state}`)}`;
+  const { kind, data, leg } = order;
+  const state = kind === "defend" && order.state === "done" ? "holding" : order.state;
+  const of = orderPoints(data).length;
+  const how =
+    state === "acked" && leg > 0 && !data.cycle && kind === "move"
+      ? t("opfor.state.leg", { n: leg, of })
+      : t(`opfor.state.${state}`);
+  return `${t(`opfor.order.${orderName(kind, data)}`)}, ${how}`;
 }
 
 /** Everybody who has reported in. Garrisons are folded away, they take no orders. */
@@ -108,6 +117,7 @@ function Row({
   const silent = silentMinutes(g, now);
   const facts = [g.men !== null ? men(g.men, locale) : null, taskText(g, t)].filter(Boolean).join(" · ");
   const roe = t(`opfor.roe.${g.roe}`);
+  const kind = gameName(g.name, locale);
 
   return (
     <button
@@ -131,6 +141,7 @@ function Row({
             {off ? t(g.gone ? "opfor.gone" : "opfor.lost") : ago(g.heardAt)}
           </span>
         </span>
+        {!off && kind && <span className="text-[12px] leading-[16px]">{kind}</span>}
         {!off && <span className="text-[12px] leading-[16px] text-white/75">{facts}</span>}
         {trouble && <Trouble text={t(`opfor.trouble.${trouble}`)} />}
         {silent !== null && (

@@ -5,17 +5,20 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useT } from "@/components/LanguageProvider";
 import type { MapApi, RulerRender } from "@/components/MapClient";
 import { HOT_INK, Icon, type IconName } from "@/components/opfor/icons";
-import { OpforCommandBar, type Placing } from "@/components/opfor/OpforCommandBar";
+import { OpforCommandBar, draftOptions, type Placing } from "@/components/opfor/OpforCommandBar";
 import { OpforGroupList } from "@/components/opfor/OpforGroupList";
 import { OpforLog } from "@/components/opfor/OpforLog";
-import type { Draft, Selection } from "@/components/opfor/OpforMap";
-import { OpforToolbar, type OpforPanel } from "@/components/opfor/OpforToolbar";
-import { FOCUS, HOVER, HOVER_DARK, PLATE, SHADOW, Tip } from "@/components/opfor/ui";
+import type { Selection } from "@/components/opfor/OpforMap";
+import { OpforToolbar, type Measuring, type OpforPanel } from "@/components/opfor/OpforToolbar";
+import { FOCUS, HOVER, HOVER_DARK, PANEL, PLATE, SHADOW, Tip } from "@/components/opfor/ui";
+import type { HeightmapSampler } from "@/lib/heightmap";
 import { HUB_URL } from "@/lib/hubLink";
 import { MAPS, findMap } from "@/lib/maps";
-import { buildPicture } from "@/lib/opforState";
-import { groupName } from "@/lib/opforText";
-import { DEFEND_RADIUS, type OpforEntry, type OrderKind, type TaskKind } from "@/lib/opforTypes";
+import { click, lineLength, missing, newDraft, nextStep, preview, routeLength, toOrder, undo, type Draft } from "@/lib/opforDraft";
+import { buildPicture, type OpforGroup } from "@/lib/opforState";
+import { groupName, lookName } from "@/lib/opforText";
+import { ROUTE_MAX, type OpforEntry, type OrderKind, type TaskKind } from "@/lib/opforTypes";
+import { computeRadialLos, type RadialLosResult } from "@/lib/radialLos";
 import { resolveReplayMapKey, type ReplayData } from "@/lib/replay";
 import { useOpfor, type OpforStatus, type OrderInput } from "@/lib/useOpfor";
 import { useOpforPrefs } from "@/lib/useOpforPrefs";
@@ -27,6 +30,8 @@ const OpforMap = dynamic(() => import("@/components/opfor/OpforMap"), { ssr: fal
 
 /** Metres per minute of a group on foot, measured on the server (250 m in 80-100 s). */
 const WALK_M_PER_MIN = 160;
+/** The same at the relaxed pace. */
+const SLOW_M_PER_MIN = 85;
 
 type Point = { worldX: number; worldY: number };
 
@@ -38,6 +43,11 @@ function placeOf(e: OpforEntry): { x: number; z: number } | null {
   return null;
 }
 
+/** After the first group has reported in, the rest follow within about this long. */
+const ARRIVING_MS = 45_000;
+/** The game stops polling 20 s after /opforpl off. A link later than this means it was opened again. */
+const REOPENED_MS = 30_000;
+
 export default function OpforView({ code, token }: { code: string; token: string | null }) {
   const { t, locale } = useT();
   const net = useOpfor(code, token);
@@ -46,9 +56,14 @@ export default function OpforView({ code, token }: { code: string; token: string
 
   const picture = useMemo(() => buildPicture(log, marks), [log, marks]);
   const [picked, setPicked] = useState<Selection>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [drafted, setDraft] = useState<Draft | null>(null);
   const [ruler, setRuler] = useState<RulerRender | null>(null);
-  const [measuring, setMeasuring] = useState(false);
+  const [measuring, setMeasuring] = useState<Measuring>(null);
+  /** What the drawing on the map is. It stays there while he gives orders. */
+  const [measured, setMeasured] = useState<"line" | "radial">("line");
+  const [heights, setHeights] = useState<HeightmapSampler | null>(null);
+  /** The shaded ground, and the circle it belongs to. */
+  const [radial, setRadial] = useState<{ of: RulerRender; mask: RadialLosResult | null } | null>(null);
   const [error, setError] = useState<"opfor.err.rate" | "opfor.err.send" | null>(null);
   const [sat, setSat] = useState(false);
   const [panel, setPanel] = useState<OpforPanel>(null);
@@ -170,6 +185,13 @@ export default function OpforView({ code, token }: { code: string; token: string
     },
     [picture, select, show],
   );
+  const showGroup = useCallback(
+    (g: OpforGroup) => {
+      select({ type: "group", gid: g.gid });
+      show(g.pos);
+    },
+    [select, show],
+  );
   const deselect = useCallback(() => select(null), [select]);
 
   // ---- orders --------------------------------------------------------------
@@ -179,6 +201,7 @@ export default function OpforView({ code, token }: { code: string; token: string
       setError(null);
       const result = await sendOrder(o);
       if (result !== "ok") setError(result === "rate" ? "opfor.err.rate" : "opfor.err.send");
+      return result === "ok";
     },
     [sendOrder],
   );
@@ -188,7 +211,10 @@ export default function OpforView({ code, token }: { code: string; token: string
     return () => clearTimeout(id);
   }, [error]);
 
-  const canMove = !!group && !group.garrison && !group.vehicle && !group.gone && !picture.closed;
+  const canMove = !!group && !group.garrison && !group.gone && !picture.closed;
+  // The order he is putting together. It goes with the group: another one is selected, or a Game Master took it.
+  const draft =
+    canMove && drafted?.gid === group.gid && (!group.vehicle || drafted.kind === "move") ? drafted : null;
 
   const command = useCallback(
     (kind: OrderKind) => {
@@ -197,22 +223,46 @@ export default function OpforView({ code, token }: { code: string; token: string
         void send({ gid: group.gid, kind });
         return;
       }
-      if (!canMove || kind === "roe") return;
-      setMeasuring(false);
-      setDraft((d) =>
-        d?.kind === kind
-          ? null
-          : { kind: kind as TaskKind, gid: group.gid, center: null, cursor: null, r: DEFEND_RADIUS.default },
-      );
+      if (!canMove || kind === "roe" || (group.vehicle && kind !== "move")) return;
+      setMeasuring(null);
+      setRuler((r) => (r?.pending ? null : r));
+      // The same button again puts it away, but never a route he has already clicked together.
+      setDraft((d) => {
+        if (d?.gid !== group.gid || d.kind !== kind) return newDraft(kind as TaskKind, group.gid);
+        return d.pts.length > 0 ? d : null;
+      });
     },
     [group, canMove, picture.closed, send],
   );
 
-  const toggleRuler = useCallback(() => {
+  /** Nothing goes out before this. When it fails he gets it back to try again. */
+  const giveOrder = () => {
+    const order = draft && toOrder(draft);
+    if (!order) return;
+    setDraft(null);
+    void send(order).then((ok) => {
+      if (!ok) setDraft((d) => d ?? draft);
+    });
+  };
+
+  const measure = useCallback((kind: "line" | "radial") => {
     setDraft(null);
     setRuler(null);
-    setMeasuring((m) => !m);
+    setMeasured(kind);
+    setMeasuring((m) => (m === kind ? null : kind));
   }, []);
+
+  // Too heavy for every move of the mouse, so only once both clicks are made.
+  useEffect(() => {
+    if (measured !== "radial" || !heights || !ruler?.end || ruler.pending) return;
+    const { start, end } = ruler;
+    const radius = Math.hypot(end[0] - start[0], end[1] - start[1]);
+    // The circle appears first. A big one is drawn coarser, it would freeze the page.
+    const id = requestAnimationFrame(() =>
+      setRadial({ of: ruler, mask: computeRadialLos(heights, start, radius, { mPerPx: Math.max(4, radius / 400) }) }),
+    );
+    return () => cancelAnimationFrame(id);
+  }, [measured, heights, ruler]);
 
   function onMapClick(p: Point) {
     if (measuring) {
@@ -224,19 +274,7 @@ export default function OpforView({ code, token }: { code: string; token: string
       select(null);
       return;
     }
-    const at = { x: p.worldX, z: p.worldY };
-    if (draft.kind === "defend" && !draft.center) {
-      setDraft({ ...draft, center: at, cursor: at });
-      return;
-    }
-    const target = draft.center ?? at;
-    setDraft(null);
-    void send({
-      gid: draft.gid,
-      kind: draft.kind,
-      ...target,
-      ...(draft.kind === "defend" ? { r: draft.r } : {}),
-    });
+    setDraft(click(draft, { x: p.worldX, z: p.worldY }));
   }
 
   function onMapMove(p: Point) {
@@ -244,25 +282,18 @@ export default function OpforView({ code, token }: { code: string; token: string
       setRuler((r) => (r?.pending ? { ...r, end: [p.worldX, p.worldY] } : r));
       return;
     }
-    if (!draft) return;
-    const cursor = { x: p.worldX, z: p.worldY };
-    const c = draft.center;
-    const r = c
-      ? Math.round(
-          Math.min(
-            DEFEND_RADIUS.max,
-            Math.max(DEFEND_RADIUS.min, Math.hypot(cursor.x - c.x, cursor.z - c.z)),
-          ) / 5,
-        ) * 5
-      : draft.r;
-    setDraft({ ...draft, cursor, r });
+    if (draft) setDraft({ ...draft, cursor: { x: p.worldX, z: p.worldY } });
   }
 
-  // Right click = move there, as in every RTS. While placing, it cancels.
+  // Right click = move there at once, as in every RTS. While he puts an order together it takes
+  // back the last click, and with nothing left it does nothing: a click too many must not send a move.
   function onMapContext(p: Point) {
-    if (draft || measuring) {
-      setDraft(null);
-      setMeasuring(false);
+    if (draft) {
+      setDraft(undo(draft));
+      return;
+    }
+    if (measuring) {
+      setMeasuring(null);
       setRuler(null);
       return;
     }
@@ -284,16 +315,23 @@ export default function OpforView({ code, token }: { code: string; token: string
         KeyW: () => command("withdraw"),
         KeyQ: () => command("sitrep"),
         KeyC: () => command("checkin"),
-        KeyE: toggleRuler,
-        Space: lastReport,
+        KeyE: () => measure("line"),
+        KeyR: () => measure("radial"),
+        Space: draft ? giveOrder : lastReport,
         Escape: () => {
           if (draft) setDraft(null);
-          else if (measuring) {
-            setMeasuring(false);
+          else if (measuring || ruler) {
+            setMeasuring(null);
             setRuler(null);
           } else select(null);
         },
       };
+      if (draft) {
+        keys.Backspace = () => setDraft(undo(draft));
+        draftOptions(draft, !!group?.vehicle).forEach((o, i) => {
+          keys[`Digit${i + 1}`] = () => setDraft(o.next);
+        });
+      }
       const run = keys[e.code];
       if (!run) return;
       if (e.code === "Space" && (e.target as HTMLElement | null)?.closest?.("button")) return;
@@ -311,27 +349,25 @@ export default function OpforView({ code, token }: { code: string; token: string
 
   if (!ready) return <StatusScreen status={net.status} code={code} token={token} />;
 
-  const draftGroup = draft ? picture.byId.get(draft.gid) : null;
-  const to = draft ? (draft.center ?? draft.cursor) : null;
-  const metres = draftGroup?.pos && to ? Math.hypot(to.x - draftGroup.pos.x, to.z - draftGroup.pos.z) : null;
   const placing: Placing | null =
-    draft && draftGroup
+    draft && group
       ? {
-          kind: draft.kind,
-          hint: draft.center
-            ? t("opfor.pick.radius")
-            : t(`opfor.pick.${draft.kind}`, { who: groupName(draftGroup, locale) }),
-          measure: draft.center
-            ? t("opfor.pick.metres", { r: draft.r })
-            : metres !== null
-              ? t("opfor.pick.distance", {
-                  d: Math.round(metres / 10) * 10,
-                  n: Math.max(1, Math.round(metres / WALK_M_PER_MIN)),
-                })
-              : null,
+          draft,
+          hint: hintFor(draft, groupName(group, locale), t),
+          measure: measureFor(draft, group, t, locale),
+          ready: !missing(draft),
+          canUndo: draft.pts.length > 0,
         }
       : null;
   const terrain = mapKey ? findMap(mapKey) : null;
+
+  // The mission fills its zones only after /opforpl and leaders report in one by
+  // one, so the map is empty at first. Say so, or he thinks it is broken.
+  const reopened = picture.closedAt !== null && net.linkOk === true && now - picture.closedAt > REOPENED_MS;
+  const closed = picture.closed && !reopened;
+  const waiting = !closed && (picture.groups.length === 0 || reopened);
+  const firstAt = picture.groups.reduce((min, g) => Math.min(min, g.joinedAt), Infinity);
+  const arriving = !waiting && !picture.closed && now - firstAt < ARRIVING_MS;
 
   return (
     <div
@@ -341,6 +377,10 @@ export default function OpforView({ code, token }: { code: string; token: string
       onClickCapture={(e) => {
         if (e.detail > 0) (document.activeElement as HTMLElement | null)?.closest?.("button")?.blur();
       }}
+      // Off the map the order shows only what he clicked, without the part under the cursor.
+      onPointerOver={(e) => {
+        if (draft?.cursor && !(e.target as HTMLElement).closest?.(".leaflet-container")) setDraft({ ...draft, cursor: null });
+      }}
     >
       {terrain ? (
         <OpforMap
@@ -349,6 +389,9 @@ export default function OpforView({ code, token }: { code: string; token: string
           lines={[]}
           draft={null}
           ruler={ruler}
+          rulerMode={measured}
+          radial={radial && radial.of === ruler ? radial.mask : null}
+          onHeightmapChange={setHeights}
           cursorMode={draft || measuring ? "aggressive" : "off"}
           showCursorHint
           onApi={setMapApi}
@@ -396,7 +439,7 @@ export default function OpforView({ code, token }: { code: string; token: string
         panel={panel}
         onPanel={setPanel}
         measuring={measuring}
-        onRuler={toggleRuler}
+        onMeasure={measure}
         prefs={prefs}
         onPrefs={setPrefs}
         linkOk={net.linkOk}
@@ -407,10 +450,7 @@ export default function OpforView({ code, token }: { code: string; token: string
             now={now}
             ago={ago}
             selection={selection}
-            onPick={(g) => {
-              select({ type: "group", gid: g.gid });
-              show(g.pos);
-            }}
+            onPick={showGroup}
             onClose={() => setPanel(null)}
           />
         }
@@ -442,17 +482,49 @@ export default function OpforView({ code, token }: { code: string; token: string
         onShowAll={deselect}
       />
 
+      {waiting && !mapUnknown && (
+        <div className="absolute z-[1490] inset-0 flex items-center justify-center pointer-events-none">
+          <div role="status" className={`w-[380px] px-6 py-5 flex flex-col items-center gap-3 text-center ${PANEL}`}>
+            <Spinner size={32} />
+            <h1 className="text-[17px] leading-[22px] font-medium">
+              {t(net.linkOk ? "opfor.loading.title" : "opfor.loading.waitTitle")}
+            </h1>
+            <p className="text-[13px] leading-[19px] text-white/75">
+              {t(net.linkOk ? "opfor.loading.body" : "opfor.loading.waitBody")}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* The strip between the left edge and the log. */}
       <div className="absolute z-[1500] left-4 right-[368px] bottom-4 flex flex-col items-center gap-2 pointer-events-none">
-        {net.linkOk === false && (
+        {net.linkOk === false && !waiting && (
           <Notice icon="hot" ink={HOT_INK} title={t("opfor.link.lostTitle")} text={t("opfor.link.lostBody")} />
+        )}
+        {measuring === "radial" && (
+          <Notice
+            icon="sight"
+            ink="#f4db50"
+            title={t(
+              !heights
+                ? "opfor.sight.none"
+                : !ruler
+                  ? "opfor.sight.start"
+                  : ruler.pending
+                    ? "opfor.sight.radius"
+                    : "opfor.sight.done",
+            )}
+            text={heights && ruler && !ruler.pending ? t("opfor.sight.doneNote") : undefined}
+          />
         )}
         {error ? (
           <Notice icon="bad" ink="#f58a80" title={t(error)} />
-        ) : picture.closed ? (
+        ) : closed ? (
           <Notice icon="hot" ink="#f4db50" title={t("opfor.closed")} />
+        ) : picture.released ? (
+          <Notice icon="hot" ink="#f4db50" title={t("opfor.released")} />
         ) : (
-          picture.released && <Notice icon="hot" ink="#f4db50" title={t("opfor.released")} />
+          arriving && <Notice icon={null} ink="#f4db50" title={t("opfor.arriving", { n: picture.groups.length })} />
         )}
         <OpforCommandBar
           group={group}
@@ -466,7 +538,11 @@ export default function OpforView({ code, token }: { code: string; token: string
           hotkeys={prefs.hotkeys}
           onCommand={command}
           onRoe={(roe) => group && void send({ gid: group.gid, kind: "roe", roe })}
+          onDraft={setDraft}
+          onUndo={() => draft && setDraft(undo(draft))}
+          onSend={giveOrder}
           onCancel={() => setDraft(null)}
+          onShowGroup={showGroup}
           onLost={(on) => group && mark(`g:${group.gid}`, on)}
           onDismiss={() => {
             if (contact) mark(contact.key, true);
@@ -478,6 +554,46 @@ export default function OpforView({ code, token }: { code: string; token: string
       </div>
     </div>
   );
+}
+
+type T = (key: string, vars?: Record<string, string | number>) => string;
+
+function hintFor(d: Draft, who: string, t: T): string {
+  const step = missing(d);
+  switch (step) {
+    case "point":
+      return d.pts.length ? t("opfor.pick.route2") : t(`opfor.pick.${d.kind}`, { who });
+    case "center":
+      return t("opfor.pick.defend", { who });
+    case "start":
+      return t("opfor.pick.start", { who });
+    case null:
+      if (d.kind !== "move") return t(`opfor.pick.done.${nextStep(d)}`);
+      return t(d.pts.length >= ROUTE_MAX ? "opfor.pick.routeFull" : "opfor.pick.route");
+    default:
+      return t(`opfor.pick.${step}`);
+  }
+}
+
+/** Distance and time, radius, spacing or direction, whichever he is choosing. */
+function measureFor(draft: Draft, group: OpforGroup, t: T, locale: "en" | "ru"): string | null {
+  const d = preview(draft);
+  if (d.kind === "defend" && draft.pts.length > 0) {
+    const m = Math.round(d.shape === "line" ? (lineLength(d) ?? 0) : (d.r ?? 0));
+    if (d.dir !== null) return t("opfor.pick.watch", { d: m, look: lookName(d.dir, locale) });
+    if (d.shape === "line" && group.men && group.men > 1) {
+      return t("opfor.pick.spacing", { d: m, n: Math.max(1, Math.round(m / (group.men - 1))) });
+    }
+    return t("opfor.pick.metres", { r: m });
+  }
+  const metres = routeLength(d, group.pos);
+  if (metres === null) return null;
+  // How long a drive takes depends on the roads.
+  if (group.vehicle) return t(d.cycle ? "opfor.pick.roundDrive" : "opfor.pick.drive", { d: Math.round(metres / 10) * 10 });
+  return t(d.cycle ? "opfor.pick.round" : "opfor.pick.distance", {
+    d: Math.round(metres / 10) * 10,
+    n: Math.max(1, Math.round(metres / (d.slow ? SLOW_M_PER_MIN : WALK_M_PER_MIN))),
+  });
 }
 
 function MapButton({
@@ -509,7 +625,18 @@ function MapButton({
   );
 }
 
-function Notice({ icon, ink, title, text }: { icon: IconName; ink: string; title: string; text?: string }) {
+function Spinner({ size }: { size: number }) {
+  return (
+    <span
+      aria-hidden
+      style={{ width: size, height: size }}
+      className="block shrink-0 rounded-full border-2 border-[#4a545c] border-t-[#f4db50] animate-spin"
+    />
+  );
+}
+
+/** Without an icon it shows that something is still going on. */
+function Notice({ icon, ink, title, text }: { icon: IconName | null; ink: string; title: string; text?: string }) {
   return (
     <div
       role="status"
@@ -517,7 +644,7 @@ function Notice({ icon, ink, title, text }: { icon: IconName; ink: string; title
       style={{ borderColor: ink }}
     >
       <span style={{ color: ink }}>
-        <Icon name={icon} size={20} stroke={2} />
+        {icon ? <Icon name={icon} size={20} stroke={2} /> : <Spinner size={18} />}
       </span>
       <span className="flex flex-col">
         <span className="font-medium">{title}</span>
