@@ -5,8 +5,8 @@ import { createPortal } from "react-dom";
 import L from "leaflet";
 import { useMap } from "react-leaflet";
 import { useT } from "@/components/LanguageProvider";
-import { Icon } from "@/components/opfor/icons";
-import { isHot, type OpforPicture } from "@/lib/opforState";
+import { Icon, messageLook, type MessageLook } from "@/components/opfor/icons";
+import type { OpforPicture } from "@/lib/opforState";
 import { wordReport } from "@/lib/opforText";
 import type { OpforEntry } from "@/lib/opforTypes";
 
@@ -26,7 +26,7 @@ interface Bubble {
   seq: number;
   gid: number;
   text: string;
-  hot: boolean;
+  look: MessageLook;
   at: { x: number; z: number };
 }
 interface Spot {
@@ -86,7 +86,7 @@ class Placer {
   ): Spot {
     const px = b.text.length * 7.3;
     const lines = Math.ceil(px / 200);
-    const w = Math.max(132, Math.min(290, Math.round((px / lines) * (lines > 1 ? 1.14 : 1.04)) + (b.hot ? 86 : 58)));
+    const w = Math.max(132, Math.min(290, Math.round((px / lines) * (lines > 1 ? 1.14 : 1.04)) + 86));
     const h = Math.max(44, lines * 19 + 24);
     const under = p.y - 34 - h < inset.top;
     let best: Spot | null = null;
@@ -169,7 +169,7 @@ export function OpforBubbles({
       const g = picture.byId.get(e.gid);
       if (!g?.pos || g.gone || closed.get(e.gid) === e.seq) continue;
       const order = e.re === null ? undefined : log.find((o) => o.seq === e.re);
-      out.push({ seq: e.seq, gid: e.gid, text: unsplit(wordReport(e, g, order, locale)), hot: isHot(e.kind), at: g.pos });
+      out.push({ seq: e.seq, gid: e.gid, text: unsplit(wordReport(e, g, order, locale)), look: messageLook(e, order), at: g.pos });
     }
     return out;
   }, [log, picture, closed, from, locale]);
@@ -234,7 +234,7 @@ function BubbleView({
   }, [map, x, z]);
 
   const tail = 11 + spot.lift;
-  const fill = b.hot ? "#ff7a1a" : "#202427";
+  const { hot, fire, icon, bubble } = b.look;
   const side = spot.under ? "top" : "bottom";
   const gap = (spot.under ? 52 : 34) + spot.lift;
   const anchor = "leaflet-zoom-animated absolute left-0 top-0 w-0 h-0";
@@ -250,7 +250,7 @@ function BubbleView({
           className="opfor-bubble absolute pointer-events-none"
           style={{ left: -10, [side]: gap + 1 - tail }}
         >
-          <polygon points={spot.under ? `0,${tail} 20,${tail} 10,0` : `0,0 20,0 10,${tail}`} fill={fill} />
+          <polygon points={spot.under ? `0,${tail} 20,${tail} 10,0` : `0,0 20,0 10,${tail}`} fill={bubble.bg} />
         </svg>
       </div>
       <div className={`${anchor} z-1`}>
@@ -262,22 +262,24 @@ function BubbleView({
           }}
         >
           <div
-            className={`relative rounded-[14px] flex items-start ${b.hot ? "text-[#202427] font-bold" : "text-white"}`}
-            style={{ background: fill }}
+            className={`relative rounded-[14px] flex items-start ${hot ? "font-bold" : ""}`}
+            style={{ background: bubble.bg, color: bubble.ink }}
           >
             <button
               type="button"
               onClick={onOpen}
               className="flex-1 min-w-0 min-h-11 py-3 pl-[14px] flex items-start gap-2 text-left text-[14px] leading-[19px]"
             >
-              {b.hot && <Icon name="hot" size={20} stroke={2} />}
+              <span style={{ color: bubble.icon }}>
+                <Icon name={icon} size={20} stroke={2} />
+              </span>
               <span className="min-w-0 text-balance">{b.text}</span>
             </button>
             <button
               type="button"
               onClick={onDone}
               aria-label={t("opfor.bubble.close")}
-              className={`shrink-0 w-[42px] h-11 rounded-[14px] flex items-center justify-center ${b.hot ? "hover:bg-[#202427]/[0.14]" : "hover:bg-white/10"}`}
+              className={`shrink-0 w-[42px] h-11 rounded-[14px] flex items-center justify-center ${hot && !fire ? "hover:bg-[#202427]/[0.14]" : "hover:bg-white/10"}`}
             >
               {/* The ring runs out with the five seconds. */}
               <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" aria-hidden>

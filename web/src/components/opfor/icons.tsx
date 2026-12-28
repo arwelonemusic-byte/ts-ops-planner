@@ -1,9 +1,9 @@
 "use client";
 
 import { useT } from "@/components/LanguageProvider";
-import type { OpforGroup } from "@/lib/opforState";
+import { isHot, type OpforGroup } from "@/lib/opforState";
 import { gameName } from "@/lib/opforText";
-import type { GroupType, Roe } from "@/lib/opforTypes";
+import type { GroupType, OpforEntry, Roe } from "@/lib/opforTypes";
 
 // Icons of the Opfor PL view: 24 x 24 stroke paths, one per meaning, so an
 // order looks the same on its button and wherever else it is mentioned.
@@ -41,6 +41,19 @@ export const ICON = {
   wait: "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0M12 7v5.3l3.3 2",
   ok: "M5 12.5l4.5 4.5L19 7.5",
   bad: "M6 6l12 12M18 6 6 18",
+  // what a leader reports, see messageLook
+  contact: "M2.8 16.5a4 4 0 1 0 8 0a4 4 0 1 0-8 0M13.2 16.5a4 4 0 1 0 8 0a4 4 0 1 0-8 0M3.2 14.8 5.6 5.5h4.2v7.6M20.8 14.8 18.4 5.5h-4.2v7.6M9.8 10h4.4", // binoculars, the eye is the line of sight tool
+  fire: "M2.5 7.2C4.3 5 6.4 4 9 4h5v6.4H9c-2.6 0-4.7-1-6.5-3.2zM17.5 7.2h4M7 17c1.8-2.2 3.9-3.2 6.5-3.2h5v6.4h-5c-2.6 0-4.7-1-6.5-3.2z", // rounds coming in
+  arty: "M9 2.5h6v5.8c0 2.4-1.1 4.3-3 6-1.9-1.7-3-3.6-3-6zM3 21h18M7 17.5 4.2 14M17 17.5l2.8-3.5", // a shell landing
+  casualty: "M9.3 3.8h5.4v5.5h5.5v5.4h-5.5v5.5H9.3v-5.5H3.8V9.3h5.5z",
+  leader: "M4 10.5 12 4l8 6.5M4 15.8l8-6.5 8 6.5M4 21l8-6.5 8 6.5", // rank chevrons
+  refuse: "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0M6 6l12 12",
+  leg: "M2.5 12h4M6.5 12a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0M12.9 12h8.3M17.7 8.5l3.5 3.5-3.5 3.5", // a point passed on the way
+  skip: "M9.6 17.5a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0-4.8 0M3.5 15.5C4.5 8.5 8 5.5 12 5.5c4 0 7 2.8 8.3 8M16 11.5l4.3 2.5 1.7-4.6", // a point jumped over
+  arrived: "M6 21.5V3M6 4h13l-3.2 4.2L19 12.5H6",
+  clear: "M4.5 12a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0-15 0M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M8.7 12.3l2.4 2.4 4.3-4.7",
+  stuck: "M3 6.5h18v7H3zM9.7 6.5l-3.2 7M17.2 6.5l-3.2 7M6.5 13.5v7M17.5 13.5v7", // road block
+  join: "M8.6 8.5h6.8A1.6 1.6 0 0 1 17 10.1v9.8a1.6 1.6 0 0 1-1.6 1.6H8.6A1.6 1.6 0 0 1 7 19.9v-9.8a1.6 1.6 0 0 1 1.6-1.6zM14.5 8.5v-6M10.3 12.5h3.4M10.3 16h3.4", // hand radio
   // tools
   groups: "M6.2 3.2 9.4 6.4 6.2 9.6 3 6.4zM6.2 14.4l3.2 3.2-3.2 3.2L3 17.6zM13 6.4h8M13 17.6h8",
   ruler: "M2.8 16.2 16.2 2.8l5 5L7.8 21.2zM6.6 12.4l2.2 2.2M10 9l3 3M13.4 5.6l2.2 2.2",
@@ -96,6 +109,62 @@ export const ROE_COLOR: Record<Roe, string> = {
 
 /** Contact, casualties, under fire. */
 export const HOT_INK = "#ff9a52";
+const HOT = { bg: "#ff7a1a", ink: "#202427" };
+/** Under fire is the one report in red, everywhere it shows. */
+const FIRE = { bg: "#e5372b", ink: "#fff" };
+
+/** The "!" on the marker of a group in trouble. */
+export const troubleColor = (kind: string) => (kind === "fire" ? FIRE : HOT);
+
+/** Icon colour of the reports that are not trouble; white when missing. */
+const CALM_INK: Record<string, string> = {
+  arrived: "#7ad99a",
+  clear: "#7ad99a",
+  refuse: "#f58a80",
+  stuck: "#f58a80",
+  skip: "#f4c84a",
+};
+
+export interface MessageLook {
+  icon: IconName;
+  hot: boolean;
+  fire: boolean;
+  /** Tile behind the icon, in the log. */
+  tile: { bg: string; ink: string };
+  /** Sender's name in the log, white when missing. */
+  name?: string;
+  bubble: { bg: string; ink: string; icon: string };
+}
+
+/**
+ * How a report looks in the log and in its bubble. `order` is what it answers;
+ * `again`: he has reported this contact before, which is quieter in the log.
+ */
+export function messageLook(e: OpforEntry, order: OpforEntry | undefined, again = false): MessageLook {
+  const icon = messageIcon(e, order);
+  if (isHot(e.kind)) {
+    const fire = e.kind === "fire";
+    const color = troubleColor(e.kind);
+    return {
+      icon,
+      hot: true,
+      fire,
+      tile: again ? { bg: "#4a2f1d", ink: HOT_INK } : color,
+      name: fire ? "#ffb8b0" : again ? undefined : HOT_INK,
+      bubble: fire ? { bg: "#d42a1f", ink: "#fff", icon: "#fff" } : { ...HOT, icon: HOT.ink },
+    };
+  }
+  const ink = CALM_INK[e.kind] ?? "#fff";
+  return { icon, hot: false, fire: false, tile: { bg: "#2e3439", ink }, bubble: { bg: "#202427", ink: "#fff", icon: ink } };
+}
+
+function messageIcon(e: OpforEntry, order: OpforEntry | undefined): IconName {
+  if (e.kind === "ack") return "ok";
+  // The same picture as on the button of the order.
+  if (e.kind === "arrived" && order?.kind === "defend") return "defend";
+  if (e.kind === "leg" && order?.data.cycle) return "cycle";
+  return e.kind in ICON ? (e.kind as IconName) : "net";
+}
 
 /** NATO symbol file per group type. */
 const SYMBOL: Record<GroupType, string> = {

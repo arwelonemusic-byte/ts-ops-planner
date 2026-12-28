@@ -5,7 +5,7 @@ import { Circle, CircleMarker, Marker, Polygon, Polyline } from "react-leaflet";
 import L, { type DivIcon } from "leaflet";
 import MapClient from "@/components/MapClient";
 import { useT } from "@/components/LanguageProvider";
-import { HOUSE_SVG, WALL_SVG, contactSymbol, groupSymbol } from "@/components/opfor/icons";
+import { HOUSE_SVG, WALL_SVG, contactSymbol, groupSymbol, troubleColor } from "@/components/opfor/icons";
 import { OpforBubbles, type Insets } from "@/components/opfor/OpforBubbles";
 import type { Locale } from "@/lib/i18n";
 import { draftCenter, preview, type Draft, type Point } from "@/lib/opforDraft";
@@ -82,12 +82,13 @@ function groupCard(g: OpforGroup, l: Locale, kitTitle: string, fixedText: string
 
 function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l: Locale, kitTitle: string, fixedText: string): string {
   const o = g.lost ? 0.55 : fade(now - g.pos!.at, GROUP_FADE_MS, 0.5);
-  const trouble = troubleNow(g, now) !== null;
+  const trouble = troubleNow(g, now);
+  const color = trouble && troubleColor(trouble);
   const ring = selected
     ? `<div style="position:absolute;left:-21px;top:-21px;width:42px;height:42px;border-radius:50%;border:2px solid ${YELLOW};box-shadow:0 0 0 1px rgba(0,0,0,.6)"></div>`
     : "";
-  const dot = trouble
-    ? '<div style="position:absolute;left:4px;top:-21px;width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:#ff7a1a;color:#202427;border:1.5px solid #202427;font:700 11px/13px var(--font-roboto),system-ui;text-align:center">!</div>'
+  const dot = color
+    ? `<div style="position:absolute;left:4px;top:-21px;width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:${color.bg};color:${color.ink};border:1.5px solid #202427;font:700 11px/13px var(--font-roboto),system-ui;text-align:center">!</div>`
     : "";
   return (
     `<div class="opfor-group" style="position:absolute;width:0;height:0;cursor:pointer">${ring}` +

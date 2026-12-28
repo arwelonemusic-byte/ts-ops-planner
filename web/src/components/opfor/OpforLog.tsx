@@ -2,9 +2,9 @@
 
 import { memo, useMemo, useState } from "react";
 import { useT } from "@/components/LanguageProvider";
-import { HOT_INK, Icon, type IconName } from "@/components/opfor/icons";
+import { Icon, messageLook, type IconName, type MessageLook } from "@/components/opfor/icons";
 import { FOCUS, PLATE, SHADOW } from "@/components/opfor/ui";
-import { isHot, type OpforGroup, type OpforPicture, type OrderState } from "@/lib/opforState";
+import { isHot, repeatedContacts, type OpforGroup, type OpforPicture, type OrderState } from "@/lib/opforState";
 import { groupName, groupShort, wordOrder, wordReport } from "@/lib/opforText";
 import type { OpforEntry } from "@/lib/opforTypes";
 
@@ -50,6 +50,7 @@ export const OpforLog = memo(function OpforLog({
   const gid = selected?.gid ?? null;
 
   const orders = useMemo(() => new Map(log.filter((e) => e.dir === "pl").map((e) => [e.seq, e])), [log]);
+  const again = useMemo(() => repeatedContacts(log), [log]);
   const lines = useMemo(() => log.filter((e) => gid === null || e.gid === gid), [log, gid]);
   const others = useMemo(
     () => (gid === null ? [] : log.filter((e) => e.seq > sinceSeq && e.dir === "net" && e.gid !== gid)),
@@ -92,16 +93,14 @@ export const OpforLog = memo(function OpforLog({
             if (!g) return null;
             const mine = e.dir === "pl";
             const name = groupName(g, locale);
+            const order = e.re === null ? undefined : orders.get(e.re);
             return (
               <Line
                 key={e.seq}
-                mine={mine}
-                hot={!mine && isHot(e.kind)}
+                look={mine ? null : messageLook(e, order, again.has(e.seq))}
                 head={mine ? t("opfor.log.youTo", { who: name }) : name}
                 time={clock(e.at)}
-                text={
-                  mine ? wordOrder(e, g, locale) : wordReport(e, g, e.re === null ? undefined : orders.get(e.re), locale)
-                }
+                text={mine ? wordOrder(e, g, locale) : wordReport(e, g, order, locale)}
                 state={mine ? picture.orderStates.get(e.seq) : undefined}
                 onClick={() => onOpen(e)}
               />
@@ -151,16 +150,15 @@ export const OpforLog = memo(function OpforLog({
 });
 
 function Line({
-  mine,
-  hot,
+  look,
   head,
   time,
   text,
   state,
   onClick,
 }: {
-  mine: boolean;
-  hot: boolean;
+  /** Null: an order of his own. */
+  look: MessageLook | null;
   head: string;
   time: string;
   text: string;
@@ -173,19 +171,24 @@ function Line({
       type="button"
       onClick={onClick}
       className={`pointer-events-auto w-full text-left rounded-[12px] pl-2 pr-[10px] pt-2 pb-[9px] flex items-start gap-[10px] ${SHADOW} ${
-        mine ? "bg-[#39424a] hover:bg-[#454f58]" : "bg-[#202427] hover:bg-[#2e3439]"
+        !look
+          ? "bg-[#39424a] hover:bg-[#454f58]"
+          : look.fire
+            ? "bg-[#5a1d19] hover:bg-[#6e2620]"
+            : "bg-[#202427] hover:bg-[#2e3439]"
       } ${FOCUS}`}
     >
       <span
         className={`shrink-0 w-7 h-7 mt-[2px] rounded-[8px] flex items-center justify-center ${
-          hot ? "bg-[#ff7a1a] text-[#202427]" : mine ? "bg-[#f4db50]/[0.16] text-[#f4db50]" : "bg-[#2e3439]"
+          look ? "" : "bg-[#f4db50]/[0.16] text-[#f4db50]"
         }`}
+        style={look ? { background: look.tile.bg, color: look.tile.ink } : undefined}
       >
-        <Icon name={hot ? "hot" : mine ? "mine" : "net"} size={18} stroke={2} />
+        <Icon name={look?.icon ?? "mine"} size={18} stroke={2} />
       </span>
       <span className="min-w-0 flex-1 flex flex-col">
         <span className="flex items-baseline gap-2">
-          <span className="flex-1 min-w-0 font-medium" style={{ color: hot ? HOT_INK : mine ? "#f4db50" : undefined }}>
+          <span className="flex-1 min-w-0 font-medium" style={{ color: look ? look.name : "#f4db50" }}>
             {head}
           </span>
           <span className="text-[12px] leading-[16px] text-white/70 tabular-nums">{time}</span>

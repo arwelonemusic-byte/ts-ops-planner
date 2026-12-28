@@ -117,6 +117,18 @@ const isTask = (k: string): k is TaskKind => (TASK_KINDS as readonly string[]).i
 const TROUBLE = new Set(["contact", "casualty", "fire", "arty"]);
 /** Lines that must not be overlooked in the log and on the map. */
 export const isHot = (kind: string) => TROUBLE.has(kind) || kind === "leader";
+/** Contact lines (by seq) about something the same leader has reported before. */
+export function repeatedContacts(log: OpforEntry[]): Set<number> {
+  const known = new Set<string>();
+  const again = new Set<number>();
+  for (const e of log) {
+    if (e.dir !== "net" || e.kind !== "contact" || e.data.cid === undefined) continue;
+    const key = `${e.gid}:${e.data.cid}`;
+    if (known.has(key)) again.add(e.seq);
+    known.add(key);
+  }
+  return again;
+}
 /** Trouble shows on the map and in the lists this long after the report. */
 const TROUBLE_MS = 2 * 60_000;
 /** Silence after a radio check that is worth pointing out. */
