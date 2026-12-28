@@ -121,6 +121,10 @@ const HOUSE = "M7 1.5 12.5 6.3H11V12H3V6.3H1.5z";
 /** The mark that tells a garrison from a group, for HTML-string markers. */
 export const HOUSE_SVG = `<svg width="14" height="14" viewBox="0 0 14 14" style="position:absolute;left:-7px;top:-8px" fill="#fff" stroke="#5c0f0f" stroke-width="1" aria-hidden="true"><path d="${HOUSE}"/></svg>`;
 
+const WALL = "M2 12V4.5h2.6v2h2v-2h2.800v2h2v-2H14V12z";
+/** The mark of a crew that mans a fortification: a wall in the corner, its own symbol stays readable. */
+export const WALL_SVG = `<svg width="18" height="18" viewBox="-1 -1 18 18" style="position:absolute;left:-23px;top:-21px" aria-hidden="true"><rect x="-.5" y="-.5" width="17" height="17" rx="4" fill="#202427" stroke="#fff" stroke-opacity=".5"/><path d="${WALL}" fill="#fff"/></svg>`;
+
 export function GroupSymbol({ group, size, opacity = 1 }: { group: OpforGroup; size: number; opacity?: number }) {
   const { t, locale } = useT();
   const name = gameName(group.name, locale) ?? t(`opfor.type.${group.garrison ? "gar" : group.type}`);
@@ -134,6 +138,12 @@ export function GroupSymbol({ group, size, opacity = 1 }: { group: OpforGroup; s
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={groupSymbol(group)} alt="" width={size} height={size} draggable={false} className="block" />
+      {group.fixed && (
+        <svg width="14" height="14" viewBox="-1 -1 18 18" aria-hidden className="absolute" style={{ left: -3, top: -2 }}>
+          <rect x="-.5" y="-.5" width="17" height="17" rx="4" fill="#202427" stroke="#fff" strokeOpacity=".5" />
+          <path d={WALL} fill="#fff" />
+        </svg>
+      )}
       {group.garrison && (
         <svg
           width="12"

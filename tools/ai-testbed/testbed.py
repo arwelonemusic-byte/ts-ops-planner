@@ -257,7 +257,7 @@ class Testbed:
         self.log.update()
         found = {}
         for r in self.log.reports:
-            if r["kind"] == "join" and r["data"].get("gk") == "group" and not r["data"].get("veh"):
+            if r["kind"] == "join" and r["data"].get("gk") == "group" and not r["data"].get("veh") and not r["data"].get("fix"):
                 found[r["g"]] = {"n": r["data"].get("n", 0)}
         # A squad can report in up to SAMPLE_SEC before its men are sampled for the first time
         sampled = {m["g"] for m in self.log.men}

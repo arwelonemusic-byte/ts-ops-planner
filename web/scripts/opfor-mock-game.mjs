@@ -105,6 +105,8 @@ const groups = [
   group([2, 2], 5050, 7350, 4, { type: "rec", called: "#AR-Group_ReconTeam", kit: role(4, "Scout") }),
   group([2, 3], 4900, 6800, 7, { veh: true, called: "#AR-Group_NoSuchName", kit: role(7, "Rifleman") }),
   group([3, 1], 6300, 6700, 6, { type: "med", called: "#AR-Group_MedicalSection", kit: role(6, "Medic") }),
+  group([4, 1], 5250, 5900, 3, { type: "mg", fixed: true, task: "defend", called: "#AR-Group_NI_MGTeam", kit: [...role(1, "MachineGunner"), ...role(2, "AssistantMachineGunner")] }),
+  group([4, 2], 5700, 6350, 2, { fixed: true, task: "defend", called: "#AR-Group_SentryTeam", kit: role(2, "Rifleman") }),
   garrison("#AR-MapLocation_Provins", "provins", 5450, 6020, 11),
   garrison("#AR-MapLocation_Montignac", "montignac", 4760, 7080, 14),
 ];
@@ -212,6 +214,7 @@ function onOrder(o) {
       task: inContact(g) ? "fight" : g.task,
     }), o.seq);
   }
+  if (g.fixed) return report(g, "refuse", () => ({ reason: "cannot" }), o.seq);
   if (o.kind === "roe") {
     return report(g, "ack", () => {
       g.roe = o.roe;
@@ -363,7 +366,7 @@ newInvite();
 for (const g of groups) {
   send("join", g, {
     gk: g.garrison ? "garrison" : "group", c: g.c, ...(g.garrison ? {} : { p: g.p, s: g.s }),
-    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, veh: g.veh ? 1 : 0, n: g.men, ...here(g),
+    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, veh: g.veh ? 1 : 0, ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
   });
 }
 setInterval(tick, 1500);

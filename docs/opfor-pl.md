@@ -28,6 +28,7 @@ Don't re-propose what was declined here.
 - **Morale is parked**: no shaken or broken groups, nobody flees, `mood` stays 0, `tone` is 0 or 1. The design is kept at the end of this file.
 - **No "original task"**: a group stays where the PL ordered it, also after a disconnect and after `/opforpl off`. The mission's routes never come back.
 - **ROE goes back to the mission's only when the PL is DISCONNECTED for 5 minutes** (page closed or link lost), never because he is idle with the page open.
+- **Crews of fortifications are fixed positions (2026-12-28):** they report like any group but take no orders, only SITREP and check-in, so the PL can concentrate on the groups that manoeuvre and never pulls a crew off its machine gun by mistake.
 - One garrison per town, formed automatically. It takes no movement orders, only SITREP and check-in. Soldiers with the Disable Movement plugin count too.
 - DEFEND: a group that has to move reports that it is moving, then that it arrived and sets up defence. Already inside the radius: only the second report. Smallest radius 10 m.
 - WITHDRAW is a full sprint, after smoke.
@@ -51,13 +52,15 @@ Everything of the first version is built. The website is deployed as `e751c6941d
 
 | Part | Committed | Live |
 |---|---|---|
-| Website | all of it | yes, `e751c6941d` (2026-12-28) |
-| TS Ops Planner mod | all of it (local git repo) | being published by the user on 2026-12-28; the Workshop still showed 1.0.8 at 14:27 |
-| TS Replay (session retry) | all of it (local git repo) | yes, 0.2.1 (upload of 2026-12-27, seen live 2026-12-28) |
+| Website | all of it | `e751c6941d` (2026-12-28); fixed positions are not deployed yet |
+| TS Ops Planner mod | all of it (local git repo) | 1.1.0 (2026-12-28); fixed positions are not in it |
+| TS Replay (session retry) | all of it (local git repo) | yes, 0.2.2 (2026-12-28) |
 | TS AI (fix 3, voice mute fix, vehicle relocate) | all of it (local git repo) | yes, 1.0.19 (2026-12-28) |
 | `tools/ai-testbed`, this file | all of it | - |
 
-The uploads of TS Replay 0.2.1 and TS Ops Planner 1.0.9 on 2026-12-27 hung in Bohemia's queue; 0.2.1 came out of it. A 1.0.9 from that evening would lack the orders of 2026-12-28, so the server needs a newer one.
+**Fixed positions (2026-12-28):** built on the website and in the mod. Testbed `posts` passed (2 prop crews and 2 plugin crews recognised, 7 other groups left free, 60 FPS), page tried in EN and RU.
+
+The uploads of TS Replay 0.2.1 and TS Ops Planner 1.0.9 on 2026-12-27 hung in Bohemia's queue; both mods were published again the next day. The Workshop page is cached: add `?x=<anything>` to its address to see the current version.
 
 **Order builder, treeline defence, chained moves, patrols (2026-12-28):** built on the website and in the mod, see "How it is built". Tested with the simulated game in EN and RU and in the testbed: every old scenario still passes, `watch`, `route` (also with streaming), `patrol` and `flank` pass. Nobody has given these orders in a real session yet.
 
@@ -138,6 +141,10 @@ Release order: website first (inactive without the mod), then TS Replay, then TS
   - **A defence that watches one side** (`TS_OpforDefence.c`): `modded SCR_DefendWaypoint` holds direction and line, `modded SCR_AIDefendActivity` hands out the places. Without a direction the game's own code runs, so nothing changes for the mission's own defenders. How it works: "Defend along a line" below.
   - RETURN_FIRE only counts shots near the leader. A health drop of 5 % within a second on any man is passed on with `AddOrUpdateGunshot(..., true)`.
   - **Vehicles only take MOVE (user, 2026-12-28, board #18):** one or more points and Repeat, no pace; everything else is refused with `mounted`, and the page offers only Move. Built from code reading, **compiles, never driven in a test yet.** The vehicle they sit in stays theirs (`TakeOver`), the waypoint is the game's normal move at priority 0 (like the mission's mounted patrols, so they may stop to fight), a point counts from 20 m on (`vehicleRadius`), driving anywhere counts as progress because roads also lead away from the target, and at the end they get no waypoint at all: a defend waypoint would make them get out.
+  - **Fixed positions (user, 2026-12-28):** the mod never touches these groups, so they keep the mission's waypoint and their gun; every order but SITREP and check-in is refused with `cannot`, and the website doesn't send one (`isKnownGroup` = `static`). `join` carries `fix: 1`; the page lists them folded under "Fixed positions" and marks them with a small wall. Recognised once, when the group is found (`Sort`), by either of:
+    - the slot that spawned it is called `SlotAIPropDef<N>`: TS Mission Builder's defence group of a prop (744 of 744 such areas in the mission folders);
+    - its own waypoint is `AIWaypoint_Defend_CP`: the toolkit's Fortification plugin, and checkpoints made by hand in older missions.
+    Not recognised: a group placed by hand beside a hand-placed nest with an ordinary defend waypoint. It stays a free group.
   - Groups in vehicles take ROE, SITREP and check-in; points in the sea are refused with `cannot`.
 - **Combat reports in the mod** (`TS_OpforSenses`, once a second; eyes and suppression every other second):
   - **Enemies come from each man's own `PerceptionComponent`** (`ETargetCategory.ENEMY`, seen within 3 s, exposure > 0), never from the group's target list: that one also holds shots only heard and the contacts TS AI passes between groups. Checked: groups that TS AI had told about 9 enemies reported none.

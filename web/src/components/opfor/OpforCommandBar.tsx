@@ -5,7 +5,7 @@ import { useT } from "@/components/LanguageProvider";
 import { GroupSymbol, HOT_INK, Icon, ROE_COLOR, contactSymbol, type IconName } from "@/components/opfor/icons";
 import { taskText } from "@/components/opfor/OpforGroupList";
 import { FOCUS, Ghost, HOVER, HOVER_DARK, PLATE, Tip } from "@/components/opfor/ui";
-import { silentMinutes, troubleNow, type OpforContact, type OpforGroup } from "@/lib/opforState";
+import { silentMinutes, takesOrders, troubleNow, type OpforContact, type OpforGroup } from "@/lib/opforState";
 import { SHAPES, setShape, type Draft } from "@/lib/opforDraft";
 import { contactName, gameName, groupName, kitLines, men } from "@/lib/opforText";
 import { ROES, type OrderKind, type Roe, type TaskKind } from "@/lib/opforTypes";
@@ -152,7 +152,7 @@ export function OpforCommandBar({
   const current: OrderKind | null =
     !group.order || group.order.state === "refused" || group.order.state === "failed" ? null : group.order.kind;
   // In a vehicle they only move.
-  const tasks = group.garrison || group.gone ? [] : TASKS.filter((o) => !group.vehicle || o.kind === "move");
+  const tasks = !takesOrders(group) || group.gone ? [] : TASKS.filter((o) => !group.vehicle || o.kind === "move");
 
   const requests = (
     <div role="group" aria-label={t("opfor.asks")} className={`flex-[1_0_auto] h-11 p-[2px] flex gap-[2px] ${WELL}`}>
@@ -301,7 +301,7 @@ export function OpforCommandBar({
             </>
           ) : (
             <>
-              {!group.garrison && <RoePicker key={group.gid} group={group} disabled={closed} onRoe={onRoe} />}
+              {takesOrders(group) && <RoePicker key={group.gid} group={group} disabled={closed} onRoe={onRoe} />}
               {requests}
             </>
           )}

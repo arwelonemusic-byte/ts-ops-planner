@@ -5,7 +5,7 @@ import { Circle, CircleMarker, Marker, Polygon, Polyline } from "react-leaflet";
 import L, { type DivIcon } from "leaflet";
 import MapClient from "@/components/MapClient";
 import { useT } from "@/components/LanguageProvider";
-import { HOUSE_SVG, contactSymbol, groupSymbol } from "@/components/opfor/icons";
+import { HOUSE_SVG, WALL_SVG, contactSymbol, groupSymbol } from "@/components/opfor/icons";
 import { OpforBubbles, type Insets } from "@/components/opfor/OpforBubbles";
 import type { Locale } from "@/lib/i18n";
 import { draftCenter, preview, type Draft, type Point } from "@/lib/opforDraft";
@@ -67,19 +67,20 @@ function symbol(src: string, size: number, opacity: number, extra = ""): string 
  * shown by CSS alone: the marker is drawn anew with every report, a Leaflet
  * tooltip would lose track of it.
  */
-function groupCard(g: OpforGroup, l: Locale, kitTitle: string): string {
+function groupCard(g: OpforGroup, l: Locale, kitTitle: string, fixedText: string): string {
   const kind = gameName(g.name, l);
-  if (!kind && g.kit.length === 0) return "";
+  if (!kind && g.kit.length === 0 && !g.fixed) return "";
   const lines = kitLines(g, l);
   return (
     `<div class="opfor-card"><b>${esc(groupName(g, l))}</b>` +
     (kind ? `<div>${esc(kind)}</div>` : "") +
+    (g.fixed ? `<div>${esc(fixedText)}</div>` : "") +
     (lines.length ? `<div class="opfor-card-kit"><i>${esc(kitTitle)}</i>${lines.map((s) => `<div>${esc(s)}</div>`).join("")}</div>` : "") +
     "</div>"
   );
 }
 
-function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l: Locale, kitTitle: string): string {
+function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l: Locale, kitTitle: string, fixedText: string): string {
   const o = g.lost ? 0.55 : fade(now - g.pos!.at, GROUP_FADE_MS, 0.5);
   const trouble = troubleNow(g, now) !== null;
   const ring = selected
@@ -92,10 +93,11 @@ function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l
     `<div class="opfor-group" style="position:absolute;width:0;height:0;cursor:pointer">${ring}` +
     symbol(groupSymbol(g), 36, o, g.lost ? "filter:grayscale(1);" : "") +
     (g.garrison ? `<div style="opacity:${o.toFixed(2)}">${HOUSE_SVG}</div>` : "") +
+    (g.fixed ? `<div style="opacity:${o.toFixed(2)}">${WALL_SVG}</div>` : "") +
     dot +
     label(groupShort(g, l), age, g.lost ? "rgba(255,255,255,.6)" : "#fff") +
     `<div style="position:absolute;left:-18px;top:-18px;width:36px;height:36px"></div>` +
-    groupCard(g, l, kitTitle) +
+    groupCard(g, l, kitTitle, fixedText) +
     "</div>"
   );
 }
@@ -202,7 +204,7 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
             position={ll(g.pos)}
             interactive={interactive}
             zIndexOffset={selected ? 1000 : 0}
-            icon={icon(groupHtml(g, selected, now, age(g.pos.at), locale, t("opfor.kit")))}
+            icon={icon(groupHtml(g, selected, now, age(g.pos.at), locale, t("opfor.kit"), t("opfor.fixed")))}
             riseOnHover
             eventHandlers={{ click: () => onSelect({ type: "group", gid: g.gid }) }}
           />

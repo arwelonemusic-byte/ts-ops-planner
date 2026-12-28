@@ -54,6 +54,7 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `route` | A move over several points reports each of them. A patrol goes round at a walk and holds at the end of its round after `/opforpl off` | movement, waypoints, reports |
 | `stuck` | Patrols keep going through a narrow gap in Provins | movement, waypoints |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
+| `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders | finding and sorting groups |
 | `flank`, `flankround` | The treeline of `watch` attacked from its open end, and the same attack on the game's own all-round defence, to compare with. Not in `all` | defend |
 | `guns` | The same as `defend`, but only the game itself may man the gun. PASS means Opfor PL's own code for it (`ManGuns`) is not needed. Not in `all` | a game update |
 
@@ -114,6 +115,7 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `player x z`, `noplayer` | Opfor PL treats that place as if a player stood there (for `/opforpl off`), or no longer |
 | `exclude gid` | What a Game Master's "exclude" does |
 | `wake gid` | Wakes a garrison, which sleeps without players |
+| `order gid kind x z` | An order straight to the mod, past the website |
 | `close`, `open` | `/opforpl off` and `/opforpl` |
 
 `gid` is the squad's number from the list. Coordinates are metres on Everon; the fights take place around Provins (5486 6087).

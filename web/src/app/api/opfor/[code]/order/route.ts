@@ -20,8 +20,8 @@ export async function POST(
     }
     const who = await isKnownGroup(code, order.gid);
     if (!who) return NextResponse.json({ error: "group" }, { status: 400 });
-    if (who === "garrison" && order.kind !== "sitrep" && order.kind !== "checkin") {
-      return NextResponse.json({ error: "garrison" }, { status: 400 });
+    if (who === "static" && order.kind !== "sitrep" && order.kind !== "checkin") {
+      return NextResponse.json({ error: "static" }, { status: 400 });
     }
     if (!takeOrderSlot(code)) return NextResponse.json({ error: "rate" }, { status: 429 });
     const entry = await insertOrder(code, order);

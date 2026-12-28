@@ -519,7 +519,57 @@ class Patrol:
         return out
 
 
+
+class Posts:
+    name = "posts"
+    about = "crews of fortifications are recognised, placed by the mission maker or by the plugin, and take no orders"
+    minutes = 4
+    zero = "all have reported in"
+    PROPS = {"machine gun nest": (6436, 6110), "checkpoint": (7304, 4799)}  # build-mission.mjs
+    PLUGIN = (5251, 5338, 200)  # Figari: the plugin builds two on the edge of the zone
+
+    def play(self, tb):
+        def fixed():
+            return {r["g"]: r["data"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("fix")}
+
+        tb.wait_for("four crews", lambda: len(fixed()) >= 4, 180)
+        tb.wait(40)  # everybody else, too
+        tb.log.update()
+        tb.data["fixed"] = fixed()
+        tb.mark(self.zero)
+        tb.data["site"] = [tb.post("order", {"gid": g, "kind": "move", "x": 5486, "z": 6087}) for g in tb.data["fixed"]]
+        tb.data["sitrep"] = [tb.order(g, "sitrep") for g in tb.data["fixed"]]
+        for g in tb.data["fixed"]:
+            tb.cmd("order", g, "move", 5486, 6087)
+        free = tb.nearest(x=7464, z=4739, count=1)[0]
+        x, z = tb.place(free)
+        tb.data["free"] = tb.order(free, "move", x=x + 60, z=z)
+        tb.wait(75)
+
+    def check(self, tb):
+        fixed = tb.data["fixed"]
+        out = []
+        for what, (x, z) in self.PROPS.items():
+            near = [distance(d["px"], d["pz"], x, z) for d in fixed.values()]
+            out.append((f"placed {what}: crew recognised", min(near, default=999) <= 45, f"{min(near, default=999):.0f} m from it"))
+        x, z, r = self.PLUGIN
+        edge = [g for g, d in fixed.items() if abs(distance(d["px"], d["pz"], x, z) - r) <= 50]
+        out.append(("both crews of the plugin recognised", len(edge) == 2, f"{len(edge)} of 2"))
+        out.append(("nobody else is taken for one", len(fixed) == 4, f"{len(fixed)} fixed, {len(tb.squads())} free on foot"))
+        out.append(("the website takes no order for them", all("static" in str(s.get("error")) for s in tb.data["site"]), str(tb.data["site"][:1])))
+        refused = [r["g"] for r in tb.log.reports if r["kind"] == "refuse" and r["re"] == 900000 + r["g"]]
+        out.append(("the mod refuses one, too", sorted(refused) == sorted(fixed), f"{len(refused)} of {len(fixed)}"))
+        said = [next((r["data"].get("task") for r in tb.answers(s)), None) for s in tb.data["sitrep"]]
+        out.append(("they answer a SITREP", None not in said, str(said)))
+        gone = {g: distance(*tb.place(g), d["px"], d["pz"]) for g, d in fixed.items()}
+        out.append(("they stay", max(gone.values()) <= 45, f"furthest {max(gone.values()):.0f} m"))
+        manned = {m["g"] for m in tb.men(since=tb.marks[self.zero]) if m.get("gun") and m["g"] in fixed}
+        out.append(("some have a man on the gun (depends on what the plugin built)", bool(manned) or None, f"{len(manned)} of {len(fixed)}"))
+        out.append(("a free group still takes orders", any(r["kind"] in ("ack", "arrived") for r in tb.answers(tb.data["free"])), str([r["kind"] for r in tb.answers(tb.data["free"])])))
+        return out
+
+
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Patrol)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Patrol, Posts)
 }

@@ -72,6 +72,8 @@ export interface OpforData {
   s?: number;
   /** Place: a game string key ("#AR-MapLocation_Provins") or plain text */
   place?: string;
+  /** join: 1 = mans a fortification. Reports like any group, but only answers questions. */
+  fix?: number;
   /** join / sitrep: travels in a vehicle */
   veh?: number;
   /** The leader's own reported position */

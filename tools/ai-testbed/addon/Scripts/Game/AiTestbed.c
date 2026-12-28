@@ -18,6 +18,20 @@ modded class TS_OpforComponent
 		return m_Registry;
 	}
 
+	//! Past the website, which would not even send an order to a group that takes none
+	void Testbed_Order(int gid, string kind, int x, int z)
+	{
+		TS_OpforInboxItem order = new TS_OpforInboxItem();
+		order.seq = 900000 + gid;
+		order.gid = gid;
+		order.kind = kind;
+		order.x = x;
+		order.z = z;
+		order.r = 50;
+		order.roe = "red";
+		HandleOrder(order);
+	}
+
 	override void QueueOut(string kind, int gid, int re, string data)
 	{
 		super.QueueOut(kind, gid, re, data);
@@ -182,6 +196,7 @@ class AiTestbed
 			case "noguns":   TS_OpforOrders.s_bTestbedNoGuns = true; break;
 			case "exclude":  SetExcluded(unit, true); break;
 			case "wake":     Wake(unit); break;
+			case "order":    TS_OpforComponent.s_Instance.Testbed_Order(w[1].ToInt(), w[2], w[3].ToInt(), w[4].ToInt()); break;
 			default:         Log("unknown command: " + line); return;
 		}
 

@@ -211,7 +211,7 @@ export default function OpforView({ code, token }: { code: string; token: string
     return () => clearTimeout(id);
   }, [error]);
 
-  const canMove = !!group && !group.garrison && !group.gone && !picture.closed;
+  const canMove = !!group && !group.garrison && !group.fixed && !group.gone && !picture.closed;
   // The order he is putting together. It goes with the group: another one is selected, or a Game Master took it.
   const draft =
     canMove && drafted?.gid === group.gid && (!group.vehicle || drafted.kind === "move") ? drafted : null;

@@ -41,6 +41,8 @@ export const orderName = (kind: string, d: OpforData) => (kind === "move" && d.c
 export interface OpforGroup {
   gid: number;
   garrison: boolean;
+  /** Mans a fortification: a group with a callsign, but it stays there. */
+  fixed: boolean;
   c: number;
   p: number;
   s: number;
@@ -101,6 +103,9 @@ export interface OpforPicture {
   /** ROE was reset while the PL was disconnected, and he hasn't given an order since. */
   released: boolean;
 }
+
+/** Garrisons and the crews of fortifications only answer questions. */
+export const takesOrders = (g: Pick<OpforGroup, "garrison" | "fixed">) => !g.garrison && !g.fixed;
 
 function countRoles(kit: string[] = []): OpforGroup["kit"] {
   const n = new Map<string, number>();
@@ -200,6 +205,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
       who = {
         gid: e.gid,
         garrison: d.gk === "garrison",
+        fixed: d.gk !== "garrison" && d.fix === 1,
         c: d.c ?? 2,
         p: d.p ?? 1,
         s: d.s ?? e.gid,

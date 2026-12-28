@@ -61,6 +61,14 @@ const zones = [
   ]),
 ];
 
+// Fortifications the mission maker placed, each with a crew. `posts` looks for them here.
+const NEST = "{047B9C8AAB50CE0F}PrefabsEditable/Auto/Compositions/Slotted/SlotFlatSmall/E_MachineGunNest_S_USSR_01.et";
+const CHECKPOINT = "{5AF4E84CA11058F4}PrefabsEditable/Auto/Compositions/Slotted/SlotRoadSmall/E_Checkpoint_S_USSR_01.et";
+const props = [
+  { ref: NEST, pos: near(WILD, 150, 60), rotation: 90, defense: { sizes: ["small"] } },
+  { ref: CHECKPOINT, pos: near(LEVIE, -160, 60), rotation: 0, defense: { sizes: ["small"] } },
+];
+
 const mission = {
   addonId: "AiTestbedMission",
   dirName: "AiTestbedMission",
@@ -83,7 +91,7 @@ const mission = {
   sectors: [],
   lines: [],
   objectives: [],
-  props: [],
+  props,
   // The testbed addon pulls in TS Ops Planner and TS AI.
   extraDependencies: ["6B30C9E2FC8B0FD1"],
 };
