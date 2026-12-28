@@ -42,7 +42,7 @@ Don't re-propose what was declined here.
 
 ## State on 2026-12-28
 
-Everything of the first version is built. The website is deployed as `a95176e26e` (2026-12-28). Not deployed yet: the message icons and the red under-fire reports. A first playtest in Workbench with one player passed: `/opforpl`, link, reports, long orders, withdraw with smoke, ROE end to end, leader takeover. Fixed the same evening:
+Everything of the first version is built. The website is deployed as `fa772aad43` (2026-12-28). A first playtest in Workbench with one player passed: `/opforpl`, link, reports, long orders, withdraw with smoke, ROE end to end, leader takeover. Fixed the same evening:
 
 1. Orders further than about 170 m were refused or cut short while the navmesh streams.
 2. Withdraw is a real sprint.
@@ -52,7 +52,7 @@ Everything of the first version is built. The website is deployed as `a95176e26e
 
 | Part | Committed | Live |
 |---|---|---|
-| Website | all of it | yes, `a95176e26e` (2026-12-28) |
+| Website | all of it | yes, `fa772aad43` (2026-12-28) |
 | TS Ops Planner mod | all of it (local git repo) | 1.1.0 (2026-12-28); fixed positions are not in it |
 | TS Replay (session retry) | all of it (local git repo) | yes, 0.2.2 (2026-12-28) |
 | TS AI (fix 3, voice mute fix, vehicle relocate) | all of it (local git repo) | yes, 1.0.19 (2026-12-28) |
