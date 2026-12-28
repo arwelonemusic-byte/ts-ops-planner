@@ -1,0 +1,513 @@
+//------------------------------------------------------------------------------
+// AI testbed. Runs on a local server without players: opens Opfor PL by itself,
+// takes commands from $profile:cmds.txt and writes what every soldier is doing
+// to the log, so testbed.py can check a scenario. See ../../../README.md.
+// Never publish this addon and never put it on a real server.
+//
+// Every line starts with [TB]:
+//   LINK <url>                    the PL link, once
+//   REPORT <gid> <re> <kind> <json>   what the game tells the website
+//   CMD <line>                    a command was carried out
+//   MAN k=v ...                   one soldier, every SAMPLE_SEC
+//   GROUP k=v ...                 one group, every SAMPLE_SEC
+//------------------------------------------------------------------------------
+modded class TS_OpforComponent
+{
+	TS_OpforRegistry Testbed_GetRegistry()
+	{
+		return m_Registry;
+	}
+
+	override void QueueOut(string kind, int gid, int re, string data)
+	{
+		super.QueueOut(kind, gid, re, data);
+		AiTestbed.Log(string.Format("REPORT %1 %2 %3 %4", gid, re, kind, data));
+	}
+}
+
+//------------------------------------------------------------------------------
+modded class TS_OpforZones
+{
+	static ref array<vector> s_aTestbedPlayers = {};
+
+	override protected void GetObservers(notnull array<vector> observers)
+	{
+		super.GetObservers(observers);
+		foreach (vector player : s_aTestbedPlayers)
+		{
+			observers.Insert(player);
+		}
+	}
+}
+
+//------------------------------------------------------------------------------
+modded class TS_OpforOrders
+{
+	static bool s_bTestbedNoGuns;
+
+	override protected void ManGuns(notnull TS_OpforUnit unit, notnull TS_OpforTask task, int now)
+	{
+		if (!s_bTestbedNoGuns)
+			super.ManGuns(unit, task, now);
+	}
+}
+
+//------------------------------------------------------------------------------
+modded class SCR_BaseGameMode
+{
+	override event void OnWorldPostProcess(World world)
+	{
+		super.OnWorldPostProcess(world);
+		if (GetGame().InPlayMode())
+			GetGame().GetCallqueue().CallLater(AiTestbed.Start, 3000, false);
+	}
+}
+
+//------------------------------------------------------------------------------
+class AiTestbed
+{
+	protected static const int OPEN_AFTER_SEC = 10;
+	protected static const int SAMPLE_SEC = 3;
+	protected static const float FRIEND_M = 20;
+	protected static const string COMMANDS = "$profile:cmds.txt";
+	protected static const ResourceName US_SQUAD = "{DDF3799FA1387848}Prefabs/Groups/BLUFOR/Group_US_RifleSquad.et";
+	protected static const ResourceName US_CAR = "{27E2E58E734A80EC}Prefabs/Vehicles/Wheeled/M998/M1025_MERDC.et";
+	protected static const ResourceName SHELL = "{8AEB3E3846780747}Prefabs/Weapons/Ammo/Ammo_Shell_81mm_HE_M821_EffectModule.et";
+	protected static const ResourceName TRIPOD = "{723870DBB19D30B0}Prefabs/Weapons/Tripods/Tripod_6T5_PKM.et";
+	protected static const ResourceName WP_SEARCH = "{B3E7B8DC2BAB8ACC}Prefabs/AI/Waypoints/AIWaypoint_SearchAndDestroy.et";
+	protected static const vector FAR_AWAY = "4900 0 11900";     // on land, 5 km from the test area
+
+	protected static ref AiTestbed s_Instance;
+
+	protected int m_iTick;
+	protected bool m_bOpened;
+	protected int m_iDone;                                      // command lines carried out
+	protected ref array<SCR_AIGroup> m_aUs = {};
+	protected ref map<IEntity, vector> m_mLastPos = new map<IEntity, vector>();
+
+	//--------------------------------------------------------------------------
+	static void Start()
+	{
+		if (s_Instance || !Replication.IsServer())
+			return;
+
+		s_Instance = new AiTestbed();
+		GetGame().GetCallqueue().CallLater(s_Instance.Tick, 1000, true);
+	}
+
+	//--------------------------------------------------------------------------
+	static void Log(string text)
+	{
+		Print("[TB] " + text, LogLevel.NORMAL);
+	}
+
+	//--------------------------------------------------------------------------
+	protected void Tick()
+	{
+		m_iTick++;
+		if (!m_bOpened)
+		{
+			if (m_iTick < OPEN_AFTER_SEC)
+				return;
+
+			string link = TS_OpforComponent.s_Instance.Open_S();
+			if (link.IsEmpty())
+				return;     // TS Replay has no session yet
+
+			m_bOpened = true;
+			Log("LINK " + link);
+			return;
+		}
+
+		ReadCommands();
+		if (m_iTick % SAMPLE_SEC == 0)
+			Sample();
+	}
+
+	//==========================================================================
+	// Commands
+	//==========================================================================
+	protected void ReadCommands()
+	{
+		FileHandle file = FileIO.OpenFile(COMMANDS, FileMode.READ);
+		if (!file)
+			return;
+
+		array<string> lines = {};
+		string line;
+		while (file.ReadLine(line) >= 0)
+		{
+			lines.Insert(line);
+		}
+
+		file.Close();
+		for (int i = m_iDone; i < lines.Count(); i++)
+		{
+			Run(lines[i]);
+		}
+
+		m_iDone = lines.Count();
+	}
+
+	//--------------------------------------------------------------------------
+	protected void Run(string line)
+	{
+		array<string> w = {};
+		line.Split(" ", w, true);
+		if (w.IsEmpty())
+			return;
+
+		// Missing numbers count as 0
+		while (w.Count() < 5)
+		{
+			w.Insert("0");
+		}
+
+		float x = w[1].ToFloat();
+		float z = w[2].ToFloat();
+		TS_OpforUnit unit = FindUnit(w[1].ToInt());
+		switch (w[0])
+		{
+			case "us":       SpawnUs(x, z, w[3].ToFloat(), w[4].ToFloat()); break;
+			case "killus":   KillUs(); break;
+			case "hideus":   HideUs(); break;
+			case "car":      SpawnCar(x, z); break;
+			case "shell":    DropShell(x, z); break;
+			case "player":   TS_OpforZones.s_aTestbedPlayers.Insert(Vector(x, 0, z)); break;
+			case "noplayer": TS_OpforZones.s_aTestbedPlayers.Clear(); break;
+			case "close":    TS_OpforComponent.s_Instance.Close_S(); break;
+			case "open":     Log("LINK " + TS_OpforComponent.s_Instance.Open_S()); break;
+			case "kill":     KillUnit(unit, w[2]); break;
+			case "tripod":   GiveTripod(unit); break;
+			case "noguns":   TS_OpforOrders.s_bTestbedNoGuns = true; break;
+			case "exclude":  SetExcluded(unit, true); break;
+			case "wake":     Wake(unit); break;
+			default:         Log("unknown command: " + line); return;
+		}
+
+		Log("CMD " + line);
+	}
+
+	//--------------------------------------------------------------------------
+	protected TS_OpforUnit FindUnit(int gid)
+	{
+		TS_OpforRegistry registry = TS_OpforComponent.s_Instance.Testbed_GetRegistry();
+		if (!registry || gid <= 0)
+			return null;
+
+		return registry.FindUnit(gid);
+	}
+
+	//--------------------------------------------------------------------------
+	//! A US rifle squad (9 men) that searches the second point
+	protected void SpawnUs(float x, float z, float toX, float toZ)
+	{
+		SCR_AIGroup group = SCR_AIGroup.Cast(Spawn(US_SQUAD, x, z, 0.3));
+		AIWaypoint waypoint = AIWaypoint.Cast(Spawn(WP_SEARCH, toX, toZ, 0));
+		if (!group || !waypoint)
+			return;
+
+		group.AddWaypoint(waypoint);
+		m_aUs.Insert(group);
+	}
+
+	//--------------------------------------------------------------------------
+	protected void SpawnCar(float x, float z)
+	{
+		IEntity car = Spawn(US_CAR, x, z, 0.5);
+		if (!car)
+			return;
+
+		SCR_BaseCompartmentManagerComponent seats = SCR_BaseCompartmentManagerComponent.Cast(car.FindComponent(SCR_BaseCompartmentManagerComponent));
+		array<ECompartmentType> types = {ECompartmentType.PILOT};
+		seats.SpawnDefaultOccupants(types);
+	}
+
+	//--------------------------------------------------------------------------
+	protected void DropShell(float x, float z)
+	{
+		IEntity shell = Spawn(SHELL, x, z, 150);
+		if (!shell)
+			return;
+
+		ProjectileMoveComponent move = ProjectileMoveComponent.Cast(shell.FindComponent(ProjectileMoveComponent));
+		move.Launch("0 -1 0", vector.Zero, 1, shell, null, null, null, null);
+	}
+
+	//--------------------------------------------------------------------------
+	protected IEntity Spawn(ResourceName prefab, float x, float z, float height)
+	{
+		EntitySpawnParams params = new EntitySpawnParams();
+		params.TransformMode = ETransformMode.WORLD;
+		Math3D.MatrixIdentity4(params.Transform);
+		params.Transform[3] = Vector(x, GetGame().GetWorld().GetSurfaceY(x, z) + height, z);
+		return GetGame().SpawnEntityPrefab(Resource.Load(prefab), GetGame().GetWorld(), params);
+	}
+
+	//--------------------------------------------------------------------------
+	protected void GetUsMen(notnull array<IEntity> men)
+	{
+		foreach (SCR_AIGroup group : m_aUs)
+		{
+			if (!group)
+				continue;
+
+			array<AIAgent> agents = {};
+			group.GetAgents(agents);
+			foreach (AIAgent agent : agents)
+			{
+				if (agent && agent.GetControlledEntity())
+					men.Insert(agent.GetControlledEntity());
+			}
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	protected void KillUs()
+	{
+		array<IEntity> men = {};
+		GetUsMen(men);
+		foreach (IEntity man : men)
+		{
+			Kill(man);
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	//! Alive, but nobody will ever see them again
+	protected void HideUs()
+	{
+		array<IEntity> men = {};
+		GetUsMen(men);
+		foreach (int i, IEntity man : men)
+		{
+			vector pos = FAR_AWAY;
+			pos[0] = pos[0] + i * 3;
+			pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]) + 0.2;
+			vector transform[4];
+			Math3D.MatrixIdentity4(transform);
+			transform[3] = pos;
+			BaseGameEntity.Cast(man).Teleport(transform);
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	//! who: "leader", "gunner" (whoever sits at a gun) or anything else for all
+	protected void KillUnit(TS_OpforUnit unit, string who)
+	{
+		if (!unit)
+			return;
+
+		array<IEntity> men = {};
+		unit.GetFitMen(men);
+		if (who == "leader")
+		{
+			IEntity leader = unit.GetSpeaker(men);
+			if (leader)
+				Kill(leader);
+
+			return;
+		}
+
+		foreach (IEntity man : men)
+		{
+			if (who != "gunner" || CompartmentAccessComponent.GetVehicleIn(man))
+				Kill(man);
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	protected void Kill(notnull IEntity man)
+	{
+		SCR_CharacterDamageManagerComponent damage = SCR_CharacterDamageManagerComponent.Cast(man.FindComponent(SCR_CharacterDamageManagerComponent));
+		if (damage)
+			damage.Kill(Instigator.CreateInstigator(null));
+	}
+
+	//--------------------------------------------------------------------------
+	//! A machine gun 6 m from the leader, made known to the group as a mission's nest would
+	protected void GiveTripod(TS_OpforUnit unit)
+	{
+		if (!unit || !unit.m_Group)
+			return;
+
+		array<IEntity> men = {};
+		unit.GetFitMen(men);
+		IEntity leader = unit.GetSpeaker(men);
+		if (!leader)
+			return;
+
+		IEntity gun = Spawn(TRIPOD, leader.GetOrigin()[0] + 6, leader.GetOrigin()[2], 0);
+		unit.m_Group.GetGroupUtilityComponent().AddUsableVehicle(SCR_AIVehicleUsageComponent.Cast(gun.FindComponent(SCR_AIVehicleUsageComponent)));
+	}
+
+	//--------------------------------------------------------------------------
+	protected void SetExcluded(TS_OpforUnit unit, bool excluded)
+	{
+		if (unit && unit.m_Group)
+			TS_OpforComponent.s_Instance.SetExcluded_S(unit.m_Group, excluded);
+	}
+
+	//--------------------------------------------------------------------------
+	//! Garrison soldiers sleep without players nearby and then see nothing
+	protected void Wake(TS_OpforUnit unit)
+	{
+		if (!unit)
+			return;
+
+		foreach (IEntity man : unit.m_aMen)
+		{
+			if (man)
+				TS_AIWakeHelper.KeepAwake(AIControlComponent.Cast(man.FindComponent(AIControlComponent)).GetControlAIAgent());
+		}
+	}
+
+	//==========================================================================
+	// What everybody is doing
+	//==========================================================================
+	protected void Sample()
+	{
+		TS_OpforRegistry registry = TS_OpforComponent.s_Instance.Testbed_GetRegistry();
+		if (!registry)
+			return;
+
+		foreach (TS_OpforUnit unit : registry.GetUnits())
+		{
+			if (!unit.m_bGarrison && unit.m_Group)
+				SampleGroup(unit.m_iGid, unit.m_Group, unit);
+		}
+
+		// The US squads get negative numbers: -1, -2, ...
+		foreach (int i, SCR_AIGroup group : m_aUs)
+		{
+			if (group)
+				SampleGroup(-1 - i, group, null);
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	protected void SampleGroup(int gid, notnull SCR_AIGroup group, TS_OpforUnit unit)
+	{
+		array<AIAgent> agents = {};
+		group.GetAgents(agents);
+		foreach (int i, AIAgent agent : agents)
+		{
+			if (agent && agent.GetControlledEntity())
+				SampleMan(gid, i, agent, group, unit);
+		}
+
+		string task = "-";
+		int phase, left, leg, lap;
+		if (unit && unit.m_Task)
+		{
+			task = unit.m_Task.m_sKind;
+			phase = unit.m_Task.m_ePhase;
+			left = Math.Round(vector.DistanceXZ(group.GetCenterOfMass(), unit.m_Task.m_vTarget));
+			leg = unit.m_Task.m_iLeg + 1;
+			lap = unit.m_Task.m_iLap;
+		}
+
+		string waypoint = "-";
+		if (group.GetCurrentWaypoint())
+			waypoint = group.GetCurrentWaypoint().ClassName();
+
+		string doing = "-";
+		string mode = "-";
+		SCR_AIGroupUtilityComponent utility = group.GetGroupUtilityComponent();
+		if (utility)
+		{
+			mode = typename.EnumToString(EAIGroupCombatMode, utility.GetCombatModeActual());
+			if (utility.GetCurrentAction())
+				doing = utility.GetCurrentAction().ClassName();
+		}
+
+		Log(string.Format("GROUP g=%1 men=%2 task=%3 phase=%4 left=%5 mode=%6 wp=%7 act=%8", gid, agents.Count(), task, phase, left, mode, waypoint, doing) + string.Format(" leg=%1 lap=%2", leg, lap));
+	}
+
+	//--------------------------------------------------------------------------
+	protected void SampleMan(int gid, int index, notnull AIAgent agent, notnull SCR_AIGroup group, TS_OpforUnit unit)
+	{
+		IEntity man = agent.GetControlledEntity();
+		vector pos = man.GetOrigin();
+		vector last = pos;
+		m_mLastPos.Find(man, last);
+		m_mLastPos.Set(man, pos);
+		float speed = vector.DistanceXZ(pos, last) / SAMPLE_SEC;
+		string text = string.Format("MAN g=%1 i=%2 x=%3 z=%4 speed=%5", gid, index, Math.Round(pos[0]), Math.Round(pos[2]), speed.ToString(3, 1));
+
+		SCR_ChimeraCharacter character = SCR_ChimeraCharacter.Cast(man);
+		if (character && character.GetCharacterController())
+		{
+			CharacterControllerComponent controller = character.GetCharacterController();
+			text += string.Format(" sprint=%1 stamina=%2 fit=%3", Flag(controller.IsSprinting()), Math.Round(controller.GetStaminaComponent().GetStamina() * 100), Flag(TS_OpforUnit.IsFit(man)));
+			CompartmentAccessComponent seat = character.GetCompartmentAccessComponent();
+			bool onGun = seat && TurretCompartmentSlot.Cast(seat.GetCompartment()) != null;
+			text += string.Format(" gun=%1 look=%2", Flag(onGun), Math.Round(controller.GetHeadAimingComponent().GetAimingDirectionWorld().ToYaw()));
+		}
+
+		SCR_AIUtilityComponent utility = SCR_AIUtilityComponent.Cast(agent.FindComponent(SCR_AIUtilityComponent));
+		if (!utility)
+		{
+			Log(text);
+			return;
+		}
+
+		string doing = "-";
+		if (utility.GetCurrentAction())
+			doing = utility.GetCurrentAction().ClassName();
+
+		// role: 0 none, 1 bounds forward, 2 covers (TS AI fire and maneuver)
+		int role = TS_FixFlank.RoleOf(utility);
+		text += string.Format(" act=%1 role=%2 cover=%3", doing, role, Flag(utility.m_CombatMoveState && utility.m_CombatMoveState.IsInValidCover()));
+
+		// area = 1: he fires at a place instead of a man, or would if he were allowed to
+		SCR_AITargetClusterState contact;
+		SCR_AISuppressGroupClusterBehavior fire = SCR_AISuppressGroupClusterBehavior.Cast(utility.GetCurrentAction());
+		if (fire && fire.GetClusterState())
+		{
+			contact = fire.GetClusterState();
+			text += string.Format(" area=1 rate=%1", fire.m_fFireRate.m_Value.ToString(3, 1));
+		}
+
+		if (!contact && role != TS_FixFlank.ROLE_NONE)
+			contact = utility.m_TS_FFCluster;
+
+		if (contact)
+		{
+			vector enemy = TS_FixFlank.AimPosition(contact, group.GetCenterOfMass());
+			text += string.Format(" age=%1 alive=%2 dead=%3 toenemy=%4", Math.Round(contact.GetTimeSinceLastNewInformation()), contact.m_iCountAlive, contact.m_iCountDestroyed, Math.Round(vector.DistanceXZ(pos, enemy)));
+			text += string.Format(" ceased=%1 held=%2 friends=%3", Flag(contact.m_bTS_FFCeaseFire), Flag(contact.m_bTS_StopHeld), CountFriends(group, enemy));
+		}
+
+		Log(text);
+	}
+
+	//--------------------------------------------------------------------------
+	protected static int Flag(bool on)
+	{
+		if (on)
+			return 1;
+
+		return 0;
+	}
+
+	//--------------------------------------------------------------------------
+	//! Men of other groups of his side next to the enemy
+	protected int CountFriends(notnull SCR_AIGroup group, vector enemy)
+	{
+		array<AIAgent> agents = {};
+		GetGame().GetAIWorld().GetAIAgents(agents);
+		int count;
+		foreach (AIAgent agent : agents)
+		{
+			if (!agent || !agent.GetControlledEntity() || agent.GetParentGroup() == group)
+				continue;
+
+			SCR_AIGroup other = SCR_AIGroup.Cast(agent.GetParentGroup());
+			if (other && other.GetFaction() == group.GetFaction() && vector.DistanceXZ(agent.GetControlledEntity().GetOrigin(), enemy) < FRIEND_M)
+				count++;
+		}
+
+		return count;
+	}
+}

@@ -1,0 +1,14 @@
+GameProject {
+ ID "AiTestbed"
+ GUID "6B30C9E2FC8B0FD1"
+ TITLE "AI Testbed (never publish)"
+ Dependencies {
+  "58D0FB3206B6F859" "691C96B596D0E373" "697F32ED8B349861"
+ }
+ Configurations {
+  GameProjectConfig PC {
+  }
+  GameProjectConfig HEADLESS {
+  }
+ }
+}
