@@ -16,6 +16,16 @@ def distance(x, z, x2, z2):
     return ((x - x2) ** 2 + (z - z2) ** 2) ** 0.5
 
 
+def seconds_of(line):
+    """The time a line of console.log starts with, in seconds since midnight; 0 = it has none."""
+    h, _, rest = line.strip().split(" ")[0].partition(":")
+    m, _, s = rest.partition(":")
+    try:
+        return int(h) * 3600 + int(m) * 60 + float(s)
+    except ValueError:
+        return 0
+
+
 def area_fire(tb, since, until=None, gid=None, side="red"):
     """Samples of soldiers who really fire at a place, normally the PL's."""
     return [m for m in tb.men(gid, since, until, side) if m.get("area") and not m.get("held")]
@@ -483,6 +493,94 @@ class Stuck:
         return out
 
 
+class Detour:
+    name = "detour"
+    about = "the way round a lake leads away from the target for minutes: they are not stuck"
+    minutes = 25
+    zero = "orders given"
+    # Pinewood Lake west of Provins, 500 m from shore to shore, about 1000 m round its east end
+    NORTH, SOUTH = (4700, 6205), (4660, 5695)
+
+    def play(self, tb):
+        a, b = tb.nearest(count=2, men=4)
+        there = [tb.order(gid, "move", x=self.NORTH[0], z=self.NORTH[1]) for gid in (a, b)]
+        for seq in there:
+            tb.wait_answer(seq, ("arrived", "stuck", "refuse"), 480)
+        tb.mark(self.zero)
+        x, z = self.SOUTH
+        tb.data["squads"] = {a: tb.order(a, "move", x=x, z=z), b: tb.order(b, "move", x=x, z=z, slow=1)}
+        ends = ("arrived", "stuck", "refuse")
+        for _ in range(96):
+            tb.wait(10)
+            if all(any(r["kind"] in ends for r in tb.answers(seq)) for seq in tb.data["squads"].values()):
+                break
+
+    def check(self, tb):
+        t0 = tb.marks[self.zero]
+        out = []
+        for (gid, seq), pace in zip(tb.data["squads"].items(), ("at a run", "at a walk")):
+            end = next((r for r in tb.answers(seq) if r["kind"] in ("arrived", "stuck", "refuse")), None)
+            said = f"{end['kind']} after {end['t'] - t0:.0f} s" if end else "no end"
+            out.append((f"#{gid} gets round the lake {pace}", end is not None and end["kind"] == "arrived", said))
+        halts = [line.split("[TS_Opfor] ")[-1].strip() for line in tb.log.raw if "is stuck, short halt" in line and seconds_of(line) > t0]
+        out.append(("nobody is taken for stuck", not halts, str(halts)))
+        return out
+
+
+class Nowhere:
+    name = "nowhere"
+    about = "from an island there is no way to the target: they say so instead of trying for good"
+    minutes = 14
+    zero = "order given"
+    ISLAND = (2890, 1900)  # in the sea south-west of the coast
+    COAST = (4715, 4150)
+
+    def play(self, tb):
+        (gid,) = tb.nearest(men=4)
+        tb.cmd("take", gid, *self.ISLAND)
+        tb.wait(20)
+        tb.mark(self.zero)
+        x, z = self.COAST
+        tb.data["order"] = tb.order(gid, "move", x=x, z=z)
+        tb.data["gid"] = gid
+        for _ in range(60):
+            tb.wait(10)
+            if any(r["kind"] in ("arrived", "stuck", "refuse") for r in tb.answers(tb.data["order"])):
+                break
+
+    def check(self, tb):
+        end = next((r for r in tb.answers(tb.data["order"]) if r["kind"] in ("arrived", "stuck", "refuse")), None)
+        said = f"{end['kind']} after {end['t'] - tb.marks[self.zero]:.0f} s" if end else "no end"
+        x, z = tb.place(tb.data["gid"])
+        off = distance(x, z, *self.ISLAND)
+        return [("they are still on the island", off <= 700 or None, f"{off:.0f} m from its middle"), ("they give up", end is not None and end["kind"] == "stuck", said)]
+
+
+class Removed:
+    name = "removed"
+    about = "a Game Master deletes men of a squad that only returns fire: no script error, the others go on"
+    minutes = 4
+    zero = "men deleted"
+
+    def play(self, tb):
+        a, b = tb.nearest(count=2, men=4)
+        tb.wait_answer(tb.order(a, "roe", roe="yellow"), ("ack",), 60)
+        tb.wait(3)
+        tb.mark(self.zero)
+        tb.cmd("remove", a, 2)
+        tb.wait(5)
+        tb.data["asked"] = [tb.order(a, "sitrep"), tb.order(b, "sitrep")]
+        tb.wait(35)
+        tb.cmd("remove", a, 99)
+        tb.wait(5)
+        tb.data["asked"].append(tb.order(b, "sitrep"))
+        tb.wait(35)
+
+    def check(self, tb):
+        whom = ("the squad itself", "another squad", "another squad, once the first is gone")
+        return [(f"{who} answers a SITREP", bool(tb.answers(seq)), "") for who, seq in zip(whom, tb.data["asked"])]
+
+
 class Patrol:
     name = "patrol"
     about = "a patrol that meets the enemy stops to fight and goes on afterwards"
@@ -571,5 +669,5 @@ class Posts:
 
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Patrol, Posts)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts)
 }

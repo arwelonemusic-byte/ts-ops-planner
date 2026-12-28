@@ -192,6 +192,8 @@ class AiTestbed
 			case "close":    TS_OpforComponent.s_Instance.Close_S(); break;
 			case "open":     Log("LINK " + TS_OpforComponent.s_Instance.Open_S()); break;
 			case "kill":     KillUnit(unit, w[2]); break;
+			case "remove":   RemoveMen(unit, w[2].ToInt()); break;
+			case "take":     TakeAway(unit, w[2].ToFloat(), w[3].ToFloat()); break;
 			case "tripod":   GiveTripod(unit); break;
 			case "noguns":   TS_OpforOrders.s_bTestbedNoGuns = true; break;
 			case "exclude":  SetExcluded(unit, true); break;
@@ -294,9 +296,27 @@ class AiTestbed
 	{
 		array<IEntity> men = {};
 		GetUsMen(men);
+		PutDown(men, FAR_AWAY);
+	}
+
+	//--------------------------------------------------------------------------
+	//! A whole squad to another place, alive
+	protected void TakeAway(TS_OpforUnit unit, float x, float z)
+	{
+		if (!unit)
+			return;
+
+		array<IEntity> men = {};
+		unit.GetFitMen(men);
+		PutDown(men, Vector(x, 0, z));
+	}
+
+	//--------------------------------------------------------------------------
+	protected void PutDown(notnull array<IEntity> men, vector place)
+	{
 		foreach (int i, IEntity man : men)
 		{
-			vector pos = FAR_AWAY;
+			vector pos = place;
 			pos[0] = pos[0] + i * 3;
 			pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]) + 0.2;
 			vector transform[4];
@@ -329,6 +349,30 @@ class AiTestbed
 			if (who != "gunner" || CompartmentAccessComponent.GetVehicleIn(man))
 				Kill(man);
 		}
+	}
+
+	//--------------------------------------------------------------------------
+	//! Deletes that many of its men alive, as a Game Master does. The leader goes last, without him
+	//! the squad would be silent for a while.
+	protected void RemoveMen(TS_OpforUnit unit, int count)
+	{
+		if (!unit)
+			return;
+
+		array<IEntity> men = {};
+		unit.GetFitMen(men);
+		IEntity leader = unit.GetSpeaker(men);
+		foreach (IEntity man : men)
+		{
+			if (man == leader || count <= 0)
+				continue;
+
+			SCR_EntityHelper.DeleteEntityAndChildren(man);
+			count--;
+		}
+
+		if (leader && count > 0)
+			SCR_EntityHelper.DeleteEntityAndChildren(leader);
 	}
 
 	//--------------------------------------------------------------------------

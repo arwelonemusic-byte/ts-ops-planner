@@ -18,7 +18,7 @@ python testbed.py list
 python testbed.py run push
 ```
 
-One run takes 5 to 13 minutes. It starts the local website, a proxy and the game server by itself, prints the result of every check, and stops everything again. You can keep working, only **don't change the mods while a batch runs**: every server reads them when it starts.
+One run takes 5 to 13 minutes, `detour` up to 25. It starts the local website, a proxy and the game server by itself, prints the result of every check, and stops everything again. You can keep working, only **don't change the mods while a batch runs**: every server reads them when it starts.
 
 Several runs go at the same time, up to four:
 
@@ -53,6 +53,9 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `watch` | A defence that watches one side: a squad spread along a treeline and one in an area. Then the line is attacked from the front | defend, waypoints |
 | `route` | A move over several points reports each of them. A patrol goes round at a walk and holds at the end of its round after `/opforpl off` | movement, waypoints, reports |
 | `stuck` | Patrols keep going through a narrow gap in Provins | movement, waypoints |
+| `detour` | The way round a lake leads away from the target for minutes, and nobody is taken for stuck | movement, waypoints |
+| `nowhere` | From an island there is no way to the target: they report that they can't get there | movement, waypoints |
+| `removed` | Men of a squad on "return fire" are deleted, as by a Game Master: no script error, everybody else goes on | ROE, reports |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
 | `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders | finding and sorting groups |
 | `flank`, `flankround` | The treeline of `watch` attacked from its open end, and the same attack on the game's own all-round defence, to compare with. Not in `all` | defend |
@@ -110,6 +113,8 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `car x z` | A US Humvee with a driver |
 | `shell x z` | One mortar shell |
 | `kill gid leader`, `kill gid gunner`, `kill gid all` | Kills those men of a squad |
+| `remove gid n` | Deletes n men of a squad alive, as a Game Master does, the leader last |
+| `take gid x z` | Puts a squad down at another place, alive |
 | `tripod gid` | A machine gun next to the squad, which knows it is theirs |
 | `noguns` | Opfor PL stops seating gunners, to see what the game does by itself |
 | `player x z`, `noplayer` | Opfor PL treats that place as if a player stood there (for `/opforpl off`), or no longer |
