@@ -7,8 +7,8 @@
 
 /** Orders move a group or change what it does; requests only want an answer. */
 export const TASK_KINDS = ["move", "defend", "sd", "withdraw"] as const;
-/** Go to nobody's radio: no group (gid 0). "msg" = a message to the admins in the game. */
-export const NO_GROUP_KINDS = ["msg"] as const;
+/** Go to nobody's radio: no group (gid 0). "msg" = admins, "strike" = artillery battery Hammer. */
+export const NO_GROUP_KINDS = ["msg", "strike"] as const;
 /** "regroup": the one man left runs to the closest squad and joins it. He finds the place himself. */
 export const ORDER_KINDS = [...TASK_KINDS, "regroup", "roe", "sitrep", "checkin", ...NO_GROUP_KINDS] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
@@ -28,6 +28,10 @@ export const DEFEND_LINE = { min: 10, max: 200 } as const;
 export const DEFEND_ARC = 90;
 /** Points of a move or patrol. */
 export const ROUTE_MAX = 10;
+/** Default artillery bounds (the mission's battery report can narrow or widen them). */
+export const STRIKE_CIRCLE = { min: 25, max: 200, default: 50 } as const;
+export const STRIKE_LINE = { min: 25, max: 400 } as const;
+export const STRIKE_ROUNDS = { min: 1, max: 10, default: 5 } as const;
 
 /** Lines a group or garrison leader sends. */
 export const REPORT_KINDS = [
@@ -50,6 +54,11 @@ export const REPORT_KINDS = [
   "msg", // an admin wrote to the PL (text, from), gid 0. Not a soldier, see lib/opforMessages.ts
   "posts", // fortifications and static weapons of his side (gid 0), only for the map
   "joined", // the last man of another squad is with them now (who, role)
+  "battery", // artillery battery capabilities and current pool/cooldown (gid 0), not shown in the log
+  "strike_ack", // Hammer: roger, stand by (gid 0, re)
+  "strike_shot", // Hammer: rounds complete, ETA (gid 0, re, eta, rem, cd)
+  "strike_splash", // Hammer: splash (gid 0, re, rem)
+  "strike_ready", // Hammer: cooldown finished, ready for fire missions (gid 0, rem)
 ] as const;
 /**
  * Lines from the game itself, not from a soldier. `released`: the PL was
@@ -145,6 +154,17 @@ export interface OpforData {
   /** msg: what was written, and the admin's name in the game. The page calls all of them GSO (user, 2026-12-29). */
   text?: string;
   from?: string;
+  /** artillery battery & strike reports */
+  rem?: number; // rounds remaining (-1 = unlimited)
+  max?: number; // max rounds per fire mission
+  cd?: number; // cooldown seconds remaining / started
+  cdMin?: number; // battery cooldown min [s]
+  cdMax?: number; // battery cooldown max [s]
+  cMin?: number; // circle radius min [m]
+  cMax?: number; // circle radius max [m]
+  lMin?: number; // line length min [m]
+  lMax?: number; // line length max [m]
+  eta?: number; // shell flight time [s]
 }
 
 export type OpforDir = "pl" | "net" | "sys";

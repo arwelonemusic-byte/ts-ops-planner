@@ -1,11 +1,11 @@
 "use client";
 
-import { memo, useMemo, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "@/components/LanguageProvider";
 import { Icon, messageLook, type IconName, type MessageLook } from "@/components/opfor/icons";
 import { FOCUS, PLATE, SHADOW } from "@/components/opfor/ui";
 import { isHot, repeatedContacts, type OpforGroup, type OpforPicture, type OrderState } from "@/lib/opforState";
-import { groupName, groupShort, wordOrder, wordReport } from "@/lib/opforText";
+import { batteryName, groupName, groupShort, wordOrder, wordReport, wordStrikeOrder, wordStrikeReport } from "@/lib/opforText";
 import type { OpforEntry } from "@/lib/opforTypes";
 
 /** Lines drawn at once; the button above them brings more. */
@@ -48,15 +48,92 @@ export const OpforLog = memo(function OpforLog({
   const { t, locale } = useT();
   const [more, setMore] = useState(0);
   const gid = selected?.gid ?? null;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  // Distance of each rendered item from the bottom of the list, for smooth FLIP motion.
+  const prevDistRef = useRef<Map<number, number>>(new Map());
+  const prevViewRef = useRef<{ gid: number | null; more: number; ready: boolean; maxSeq: number }>({
+    gid: null,
+    more: 0,
+    ready: false,
+    maxSeq: 0,
+  });
 
   const orders = useMemo(() => new Map(log.filter((e) => e.dir === "pl").map((e) => [e.seq, e])), [log]);
   const again = useMemo(() => repeatedContacts(log), [log]);
-  const lines = useMemo(() => log.filter((e) => gid === null || e.gid === gid), [log, gid]);
+  const lines = useMemo(
+    () => log.filter((e) => gid === null || e.gid === gid),
+    [log, gid],
+  );
   const others = useMemo(
     () => (gid === null ? [] : log.filter((e) => e.seq > sinceSeq && e.dir === "net" && e.gid !== gid)),
     [log, gid, sinceSeq],
   );
   const shown = lines.slice(-(PAGE + more));
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const scroll = scrollRef.current;
+    if (!list) return;
+
+    const nodes = [...list.querySelectorAll<HTMLElement>("[data-seq]")];
+    const totalH = list.offsetHeight;
+    const nextDist = new Map<number, number>();
+    let maxSeq = 0;
+    for (const el of nodes) {
+      const seq = Number(el.dataset.seq);
+      nextDist.set(seq, totalH - (el.offsetTop + el.offsetHeight));
+      if (seq > maxSeq) maxSeq = seq;
+    }
+
+    const prevView = prevViewRef.current;
+    const prevDist = prevDistRef.current;
+    const sameView = prevView.ready && prevView.gid === gid && prevView.more === more;
+    const atBottom = !scroll || Math.abs(scroll.scrollTop) < 20;
+    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (sameView && atBottom && !reduced) {
+      const fresh: HTMLElement[] = [];
+      for (const el of nodes) {
+        const seq = Number(el.dataset.seq);
+        if (!prevDist.has(seq) && seq > prevView.maxSeq) fresh.push(el);
+      }
+
+      if (fresh.length > 0 && fresh.length <= 6) {
+        const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+        // Previous messages glide smoothly upward to make room (interruption-safe).
+        for (const el of nodes) {
+          const seq = Number(el.dataset.seq);
+          const oldD = prevDist.get(seq);
+          const newD = nextDist.get(seq);
+          if (oldD === undefined || newD === undefined) continue;
+          const dy = newD - oldD;
+          if (Math.abs(dy) < 1) continue;
+          const curY = new DOMMatrixReadOnly(getComputedStyle(el).transform).m42;
+          for (const a of el.getAnimations()) a.cancel();
+          el.animate(
+            [{ transform: `translateY(${dy + curY}px)` }, { transform: "translateY(0)" }],
+            { duration: 300, easing: ease },
+          );
+        }
+
+        // New message(s) pop and glide up from the bottom.
+        fresh.forEach((el, i) => {
+          for (const a of el.getAnimations()) a.cancel();
+          el.animate(
+            [
+              { opacity: 0, transform: "translateY(14px) scale(0.96)" },
+              { opacity: 1, transform: "translateY(0) scale(1)" },
+            ],
+            { duration: 280, delay: Math.min(i * 35, 105), easing: ease, fill: "backwards" },
+          );
+        });
+      }
+    }
+
+    prevDistRef.current = nextDist;
+    prevViewRef.current = { gid, more, ready: true, maxSeq: Math.max(maxSeq, prevView.maxSeq) };
+  }, [shown, gid, more]);
 
   return (
     <section
@@ -64,8 +141,8 @@ export const OpforLog = memo(function OpforLog({
       className="absolute z-[1500] right-4 top-[60px] bottom-4 w-[336px] flex flex-col gap-[6px] pointer-events-none text-[13px] leading-[18px]"
     >
       {/* column-reverse keeps the newest line in view until he scrolls up. */}
-      <div className="opfor-log-fade flex-1 min-h-0 -mx-3 px-3 pt-3 pb-1 overflow-y-auto flex flex-col-reverse">
-        <div role="log" className="flex flex-col gap-[6px]">
+      <div ref={scrollRef} className="opfor-log-fade flex-1 min-h-0 -mx-3 px-3 pt-3 pb-1 overflow-y-auto flex flex-col-reverse">
+        <div ref={listRef} role="log" className="relative flex flex-col gap-[6px]">
           {shown.length < lines.length && (
             <button
               type="button"
@@ -84,10 +161,28 @@ export const OpforLog = memo(function OpforLog({
               return (
                 <div
                   key={e.seq}
+                  data-seq={e.seq}
                   className={`self-center px-3 py-[6px] rounded-[12px] bg-[#202427] ${SHADOW} text-center text-[12px] leading-[16px] text-white/75`}
                 >
                   {t(`opfor.sys.${e.kind}`, { who: g ? groupName(g, locale) : "?" })} · {clock(e.at)}
                 </div>
+              );
+            }
+            if (e.kind === "strike" || e.kind.startsWith("strike_")) {
+              const mine = e.dir === "pl";
+              const bat = batteryName(locale);
+              const order = e.re === null ? undefined : orders.get(e.re);
+              return (
+                <Line
+                  key={e.seq}
+                  seq={e.seq}
+                  look={mine ? null : messageLook(e, order)}
+                  head={mine ? t("opfor.log.youTo", { who: bat }) : bat}
+                  time={clock(e.at)}
+                  text={mine ? wordStrikeOrder(e, locale) : wordStrikeReport(e, locale)}
+                  state={mine ? picture.orderStates.get(e.seq) : undefined}
+                  onClick={() => onOpen(order ?? e)}
+                />
               );
             }
             if (!g) return null;
@@ -97,6 +192,7 @@ export const OpforLog = memo(function OpforLog({
             return (
               <Line
                 key={e.seq}
+                seq={e.seq}
                 look={mine ? null : messageLook(e, order, again.has(e.seq))}
                 head={mine ? t("opfor.log.youTo", { who: name }) : name}
                 time={clock(e.at)}
@@ -150,6 +246,7 @@ export const OpforLog = memo(function OpforLog({
 });
 
 function Line({
+  seq,
   look,
   head,
   time,
@@ -157,6 +254,7 @@ function Line({
   state,
   onClick,
 }: {
+  seq: number;
   /** Null: an order of his own. */
   look: MessageLook | null;
   head: string;
@@ -169,6 +267,7 @@ function Line({
   return (
     <button
       type="button"
+      data-seq={seq}
       onClick={onClick}
       className={`pointer-events-auto w-full text-left rounded-[12px] pl-2 pr-[10px] pt-2 pb-[9px] flex items-start gap-[10px] ${SHADOW} ${
         !look

@@ -34,6 +34,8 @@ export interface OrderInput {
   roe?: Roe;
   /** msg */
   text?: string;
+  /** strike: number of rounds */
+  n?: number;
 }
 
 export interface OpforLink {

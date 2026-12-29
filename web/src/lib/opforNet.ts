@@ -73,6 +73,7 @@ export interface OpforSyncResult {
     slow: number;
     dir: number;
     text: string;
+    n: number;
   }[];
 }
 
@@ -117,6 +118,16 @@ const INT_FIELDS: Record<string, [number, number]> = {
   lap: [1, 100_000],
   tone: [0, 2],
   v: [0, 1_000_000],
+  rem: [-1, 100_000],
+  max: [1, 50],
+  cd: [0, 7200],
+  cdMin: [0, 7200],
+  cdMax: [0, 7200],
+  cMin: [10, 500],
+  cMax: [10, 1000],
+  lMin: [10, 500],
+  lMax: [10, 2000],
+  eta: [1, 600],
 };
 const WORD_FIELDS: Record<string, readonly string[]> = {
   gk: ["group", "garrison"],
@@ -245,6 +256,31 @@ export function parseOrder(raw: unknown): NewOrder | string {
     const line = messageText(o.text);
     return line ? { gid: 0, kind, data: { text: line } } : "text";
   }
+  if (kind === "strike") {
+    const rounds = int(o.n, 1, 50);
+    if (rounds === undefined) return "rounds";
+    const data: OpforData = { n: rounds };
+    if (o.pts !== undefined) {
+      const pts = points(o.pts, 2);
+      if (!pts) return "position";
+      const [x0, z0, x1, z1] = pts;
+      const length = Math.hypot(x1 - x0, z1 - z0);
+      if (length < 10 - 1 || length > 2000 + 1) return "length";
+      data.pts = pts;
+      data.x = x0;
+      data.z = z0;
+      data.r = Math.round(length);
+      data.dir = (Math.round((Math.atan2(x1 - x0, z1 - z0) * 180) / Math.PI) + 360) % 360;
+    } else {
+      data.x = int(o.x, 0, COORD_MAX);
+      data.z = int(o.z, 0, COORD_MAX);
+      if (data.x === undefined || data.z === undefined) return "position";
+      const r = int(o.r, 10, 1000);
+      if (r === undefined) return "radius";
+      data.r = r;
+    }
+    return { gid: 0, kind, data };
+  }
   const gid = int(o.gid, 1, 1_000_000);
   if (gid === undefined) return "group";
   const data: OpforData = {};
@@ -307,6 +343,7 @@ function toInbox(e: { seq: number; gid: number; kind: string; data: OpforData })
     slow: e.data.slow ?? 0,
     dir: e.data.dir ?? -1,
     text: e.data.text ?? "",
+    n: e.data.n ?? 0,
   };
 }
 

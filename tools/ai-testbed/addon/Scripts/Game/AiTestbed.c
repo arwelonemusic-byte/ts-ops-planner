@@ -171,6 +171,26 @@ modded class TS_OpforOrders
 }
 
 //------------------------------------------------------------------------------
+modded class TS_AiArtilleryComponent
+{
+	void Testbed_Setup(int rounds, int cooldownSec, int warnSec)
+	{
+		s_Instance = this;
+		m_bEnabled = true;
+		m_bActive = true;
+		m_iRoundsAvailable = rounds;
+		m_iRoundsRemaining = rounds;
+		m_iCooldownMin = cooldownSec;
+		m_iCooldownMax = cooldownSec;
+		m_iNextStrikeTime = 0;
+		m_bWarningSmoke = warnSec > 0;
+		m_fWarningDelay = warnSec;
+		m_fMinImpactOffset = 5;
+		m_fMaxImpactOffset = 15;
+	}
+}
+
+//------------------------------------------------------------------------------
 modded class TS_OpforPosts
 {
 	override protected void FindOthers()
@@ -253,7 +273,19 @@ class AiTestbed
 			return;
 
 		s_Instance = new AiTestbed();
+		SCR_ExplosionAmmoEffect.GetOnExplosionAmmoEffect().Insert(s_Instance.OnShellExplosion);
 		GetGame().GetCallqueue().CallLater(s_Instance.Tick, 1000, true);
+	}
+
+	//--------------------------------------------------------------------------
+	protected void OnShellExplosion(IEntity hitEntity, inout vector outMat[3], IEntity damageSource, notnull Instigator instigator, string colliderName, float speed)
+	{
+		if (!damageSource || !damageSource.GetPrefabData())
+			return;
+
+		string name = damageSource.GetPrefabData().GetPrefabName();
+		if (name.Contains("Shell_") || name.Contains("Mortar"))
+			Log(string.Format("EXPLOSION %1 %2", Math.Round(outMat[0][0]), Math.Round(outMat[0][2])));
 	}
 
 	//--------------------------------------------------------------------------
@@ -359,10 +391,50 @@ class AiTestbed
 			case "order":    TS_OpforComponent.s_Instance.Testbed_Order(w[1].ToInt(), w[2], w[3].ToInt(), w[4].ToInt()); break;
 			case "join":     if (!TS_OpforRelayComponent.Testbed_Join(w[1].ToInt())) Log("no PlayerController"); break;
 			case "msg":      TS_OpforComponent.s_Instance.Testbed_Message(w[1].ToInt(), line.Substring(5 + w[1].Length(), line.Length() - 5 - w[1].Length())); break;
+			case "artysetup":  ArtySetup(w[1].ToInt(), w[2].ToInt(), w[3].ToInt()); break;
+			case "artyactive": ArtyActive(w[1].ToInt() != 0); break;
+			case "artyheld":   ArtyHeld(); break;
 			default:         Log("unknown command: " + line); return;
 		}
 
 		Log("CMD " + line);
+	}
+
+	//--------------------------------------------------------------------------
+	protected void ArtySetup(int rounds, int cooldownSec, int warnSec)
+	{
+		BaseGameMode mode = GetGame().GetGameMode();
+		if (!mode)
+			return;
+
+		TS_AiArtilleryComponent arty = TS_AiArtilleryComponent.Cast(mode.FindComponent(TS_AiArtilleryComponent));
+		if (!arty)
+		{
+			Log("ARTY_MISSING");
+			return;
+		}
+
+		arty.Testbed_Setup(rounds, cooldownSec, warnSec);
+		Log(string.Format("ARTY_SETUP rounds=%1 cd=%2 warn=%3", rounds, cooldownSec, warnSec));
+	}
+
+	//--------------------------------------------------------------------------
+	protected void ArtyActive(bool active)
+	{
+		TS_AiArtilleryComponent arty = TS_AiArtilleryComponent.GetInstance();
+		if (arty)
+			arty.SetActive(active);
+	}
+
+	//--------------------------------------------------------------------------
+	protected void ArtyHeld()
+	{
+		TS_AiArtilleryComponent arty = TS_AiArtilleryComponent.GetInstance();
+		int held;
+		if (arty && arty.TS_Opfor_IsHeld())
+			held = 1;
+
+		Log(string.Format("ARTY_HELD %1", held));
 	}
 
 	//--------------------------------------------------------------------------

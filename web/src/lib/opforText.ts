@@ -115,6 +115,20 @@ export function groupShort(g: Who, l: Locale): string {
 }
 
 const PL_NAME: Record<Locale, string> = { en: "HQ", ru: "Штаб" };
+const BATTERY_NAME: Record<Locale, string> = { en: "Hammer", ru: "Молот" };
+export const batteryName = (l: Locale) => BATTERY_NAME[l];
+
+function ruPlural(n: number, one: string, few: string, many: string): string {
+  const d = n % 10;
+  const h = n % 100;
+  if (d === 1 && h !== 11) return `${n} ${one}`;
+  if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return `${n} ${few}`;
+  return `${n} ${many}`;
+}
+const roundsWord = (n: number, l: Locale) =>
+  l === "ru" ? ruPlural(n, "снаряд", "снаряда", "снарядов") : n === 1 ? "1 round" : `${n} rounds`;
+const secondsWord = (n: number, l: Locale) =>
+  l === "ru" ? ruPlural(n, "секунда", "секунды", "секунд") : n === 1 ? "1 second" : `${n} seconds`;
 
 const COMPASS: Record<Locale, string[]> = {
   en: ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"],
@@ -559,4 +573,60 @@ export function wordOrder(e: OpforEntry, g: Who, l: Locale): string {
   };
   const key = e.kind === "roe" ? `roe.${d.roe}` : orderName(e.kind, d);
   return head + ((l === "ru" ? RU_ORDER : EN_ORDER)[key] ?? "");
+}
+
+/** HQ's artillery fire mission request to Hammer / Молот. */
+export function wordStrikeOrder(e: OpforEntry, l: Locale): string {
+  const d = e.data;
+  const at = d.x !== undefined && d.z !== undefined ? grid(d.x, d.z) : "?";
+  const r = d.r ?? 0;
+  const n = roundsWord(d.n ?? 1, l);
+  const line = !!d.pts;
+  const dir = String(d.dir ?? 0).padStart(3, "0");
+  if (l === "ru") {
+    if (line) {
+      return `${BATTERY_NAME.ru}, я ${PL_NAME.ru}. Цель — квадрат ${at}, рубеж ${r}\u00a0м, азимут ${dir}, ОФ, беглым ${n}. Огонь по готовности.`;
+    }
+    return `${BATTERY_NAME.ru}, я ${PL_NAME.ru}. Цель — квадрат ${at}, радиус ${r}\u00a0м, ОФ, беглым ${n}. Огонь по готовности.`;
+  }
+  if (line) {
+    return `${BATTERY_NAME.en}, this is ${PL_NAME.en}. Fire mission, grid ${at}, linear target ${r} meters, bearing ${dir}, HE, ${n}. Fire for effect.`;
+  }
+  return `${BATTERY_NAME.en}, this is ${PL_NAME.en}. Fire mission, grid ${at}, radius ${r} meters, HE, ${n}. Fire for effect.`;
+}
+
+/** Hammer's / Молота radio replies during a fire mission. */
+export function wordStrikeReport(e: OpforEntry, l: Locale): string {
+  const d = e.data;
+  const ru = l === "ru";
+  switch (e.kind) {
+    case "strike_ack":
+      return ru
+        ? `${PL_NAME.ru}, я ${BATTERY_NAME.ru}. Принял, готовлю данные.`
+        : `${PL_NAME.en}, this is ${BATTERY_NAME.en}. Fire mission, stand by.`;
+    case "strike_shot": {
+      const eta = secondsWord(d.eta ?? 45, l);
+      return ru
+        ? `${PL_NAME.ru}, я ${BATTERY_NAME.ru}. Залп дан, полётное время ${eta}.`
+        : `${PL_NAME.en}, this is ${BATTERY_NAME.en}. Shot, rounds complete, time of flight ${eta}.`;
+    }
+    case "strike_splash":
+      if (d.rem === 0) {
+        return ru ? "Падение! Боекомплект израсходован." : "Splash, over. Rounds expended.";
+      }
+      return ru ? "Падение!" : "Splash, over.";
+    case "strike_ready": {
+      if (d.rem !== undefined && d.rem > 0) {
+        const left = roundsWord(d.rem, l);
+        return ru
+          ? `${PL_NAME.ru}, я ${BATTERY_NAME.ru}. Батарея к огню готова, остаток ${left}.`
+          : `${PL_NAME.en}, this is ${BATTERY_NAME.en}. Battery ready, ${left} remaining.`;
+      }
+      return ru
+        ? `${PL_NAME.ru}, я ${BATTERY_NAME.ru}. Батарея к огню готова.`
+        : `${PL_NAME.en}, this is ${BATTERY_NAME.en}. Battery ready, over.`;
+    }
+    default:
+      return "";
+  }
 }

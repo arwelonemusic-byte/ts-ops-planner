@@ -11,8 +11,10 @@ import { OpforGarrisonArea } from "@/components/opfor/OpforGarrisonArea";
 import { OpforMarkerLayer, type OwnMarkerProps } from "@/components/opfor/OpforMarkerLayer";
 import { OpforPosts } from "@/components/opfor/OpforPosts";
 import type { Locale } from "@/lib/i18n";
+import { strikeBearing, strikePreview, type StrikeDraft } from "@/lib/opforArtillery";
 import { draftCenter, preview, type Draft, type Point } from "@/lib/opforDraft";
 import {
+  activeStrike,
   fade,
   orderPoints,
   troubleNow,
@@ -134,6 +136,7 @@ export interface OpforLayerProps {
   selection: Selection;
   onSelect: (s: Selection) => void;
   draft: Draft | null;
+  strikeDraft: StrikeDraft | null;
   /** false while the next click belongs to the map (placing an order, ruler). */
   interactive: boolean;
   /** His own markers. */
@@ -146,7 +149,7 @@ export interface OpforLayerProps {
   showPosts: boolean;
 }
 
-function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft, interactive, own, marking, showPosts }: OpforLayerProps) {
+function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft, strikeDraft, interactive, own, marking, showPosts }: OpforLayerProps) {
   const { t, locale } = useT();
   const { groups, contacts } = picture;
   // A fresh report needs no age on the map.
@@ -156,6 +159,8 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
     [contacts, now],
   );
   const drafting = draft && picture.byId.get(draft.gid);
+  const inflight = activeStrike(picture.battery, now);
+  const previewStrike = strikeDraft ? strikePreview(strikeDraft, picture.battery) : null;
 
   return (
     <>
@@ -199,6 +204,22 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
       })}
 
       {drafting && <OrderShape key="draft" shape={draftShape(draft)} from={drafting.pos} opacity={1} selected />}
+      {inflight && (
+        <StrikeShape
+          key={`strike-${inflight.seq}`}
+          pts={orderPoints(inflight.data)}
+          r={inflight.data.pts ? null : (inflight.data.r ?? 50)}
+          faint
+        />
+      )}
+      {previewStrike && previewStrike.pts.length > 0 && (
+        <StrikeShape
+          key="strike-draft"
+          pts={previewStrike.pts}
+          r={previewStrike.pattern === "circle" ? previewStrike.r : null}
+          faint={false}
+        />
+      )}
 
       {shown.map((c) => (
         <Marker
@@ -350,6 +371,68 @@ function OrderShape({
 }
 
 const dist = (pts: Point[]) => (pts.length < 2 ? 0 : Math.hypot(pts[1].x - pts[0].x, pts[1].z - pts[0].z));
+
+const ARTY_COLOR = "#ff7a1a";
+const ARTY_LINE_HALF_WIDTH = 12.5; // matches TS_OpforTuning.artyLineWidth (25 m)
+
+/** Circle or line artillery target zone, either being drawn or in flight (faint). */
+function StrikeShape({ pts, r, faint }: { pts: Point[]; r: number | null; faint: boolean }) {
+  if (pts.length === 0) return null;
+  const opacity = faint ? 0.55 : 0.95;
+  const fillOpacity = faint ? 0.12 : 0.2;
+  const style: L.PathOptions = {
+    color: ARTY_COLOR,
+    weight: faint ? 2 : 2.5,
+    opacity,
+    dashArray: faint ? "6 6" : undefined,
+    fillColor: ARTY_COLOR,
+    fillOpacity,
+    interactive: false,
+  };
+
+  // Line barrage: two endpoints + 25 m lateral scatter corridor + bearing arrowhead
+  if (pts.length >= 2 && r === null) {
+    const [a, b] = pts;
+    const dir = strikeBearing(a, b);
+    const corridor = [
+      off(a, dir - 90, ARTY_LINE_HALF_WIDTH),
+      off(b, dir - 90, ARTY_LINE_HALF_WIDTH),
+      off(b, dir + 90, ARTY_LINE_HALF_WIDTH),
+      off(a, dir + 90, ARTY_LINE_HALF_WIDTH),
+    ].map(ll);
+    return (
+      <>
+        <Polygon positions={corridor} pathOptions={style} />
+        <Polyline
+          positions={[ll(a), ll(b)]}
+          pathOptions={{ color: ARTY_COLOR, weight: faint ? 2 : 3, opacity, dashArray: "5 5", interactive: false }}
+        />
+        {!faint && <Watch from={a} tip={b} dir={dir} style={{ color: ARTY_COLOR, opacity: 0.9, weight: 2, interactive: false }} />}
+        {pts.map((p, i) => (
+          <CircleMarker
+            key={i}
+            center={ll(p)}
+            radius={faint ? 3.5 : 4.5}
+            pathOptions={{ color: "#202427", weight: 1.5, fillColor: ARTY_COLOR, fillOpacity: opacity, interactive: false }}
+          />
+        ))}
+      </>
+    );
+  }
+
+  // Circle barrage (or first point clicked before radius/end)
+  const center = pts[0];
+  return (
+    <>
+      {r !== null && <Circle center={ll(center)} radius={r} pathOptions={style} />}
+      <CircleMarker
+        center={ll(center)}
+        radius={faint ? 4 : 5}
+        pathOptions={{ color: "#202427", weight: 1.5, fillColor: ARTY_COLOR, fillOpacity: opacity, interactive: false }}
+      />
+    </>
+  );
+}
 
 /** Arrow in the direction they watch, in metres like everything else here. */
 function Watch({ from, tip, dir, style }: { from: Point; tip: Point; dir: number; style: L.PathOptions }) {

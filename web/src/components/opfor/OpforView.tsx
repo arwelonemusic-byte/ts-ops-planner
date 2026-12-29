@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useT } from "@/components/LanguageProvider";
 import type { MapApi, RulerRender } from "@/components/MapClient";
 import { HOT_INK, Icon, type IconName } from "@/components/opfor/icons";
+import { OpforArtilleryPanel } from "@/components/opfor/OpforArtilleryPanel";
 import { OpforCommandBar, draftOptions, type Placing } from "@/components/opfor/OpforCommandBar";
 import { OpforGroupList } from "@/components/opfor/OpforGroupList";
 import { OpforLog } from "@/components/opfor/OpforLog";
@@ -16,8 +17,21 @@ import { FOCUS, HOVER, HOVER_DARK, PANEL, PLATE, SHADOW, Tip } from "@/component
 import type { HeightmapSampler } from "@/lib/heightmap";
 import { HUB_URL } from "@/lib/hubLink";
 import { MAPS, findMap } from "@/lib/maps";
+import {
+  newStrikeDraft,
+  strikeBearing,
+  strikeClick,
+  strikeLength,
+  strikeLimits,
+  strikeMissing,
+  strikePreview,
+  strikeReady,
+  strikeToOrder,
+  strikeUndo,
+  type StrikeDraft,
+} from "@/lib/opforArtillery";
 import { click, lineLength, missing, newDraft, nextStep, preview, routeLength, toOrder, undo, type Draft } from "@/lib/opforDraft";
-import { buildPicture, canRegroup, type OpforGroup } from "@/lib/opforState";
+import { batteryBusy, batteryCooldown, buildPicture, canRegroup, type OpforGroup } from "@/lib/opforState";
 import { groupName, lookName } from "@/lib/opforText";
 import { ROUTE_MAX, type OpforEntry, type OrderKind, type TaskKind } from "@/lib/opforTypes";
 import { computeRadialLos, type RadialLosResult } from "@/lib/radialLos";
@@ -60,10 +74,12 @@ export default function OpforView({ code, token }: { code: string; token: string
   const log = useMemo(() => net.log.filter((e) => e.kind !== "msg"), [net.log]);
 
   const picture = useMemo(() => buildPicture(log, marks), [log, marks]);
-  /** What was said on the net: the list of positions is only for the map. */
-  const talk = useMemo(() => log.filter((e) => e.kind !== "posts"), [log]);
+  /** What was said on the net: the list of positions and battery config are not radio lines. */
+  const talk = useMemo(() => log.filter((e) => e.kind !== "posts" && e.kind !== "battery"), [log]);
   const [picked, setPicked] = useState<Selection>(null);
   const [drafted, setDraft] = useState<Draft | null>(null);
+  const [strikeDraft, setStrikeDraft] = useState<StrikeDraft>(() => newStrikeDraft());
+  const [strikeSending, setStrikeSending] = useState(false);
   const [ruler, setRuler] = useState<RulerRender | null>(null);
   const [measuring, setMeasuring] = useState<Measuring>(null);
   /** What the drawing on the map is. It stays there while he gives orders. */
@@ -172,12 +188,30 @@ export default function OpforView({ code, token }: { code: string; token: string
     [mapApi],
   );
 
+  const battery = picture.battery;
+  const artyCooldown = batteryCooldown(battery, now);
+  const artyBusy = batteryBusy(battery, now);
+  const artyOpen = shownPanel === "artillery" && !!battery && !artyCooldown;
+  const strikePicking = artyOpen && strikeDraft.picking;
+
+  // Close the artillery panel if cooldown kicks in while it is open.
+  useEffect(() => {
+    if (panel === "artillery" && (!battery || artyCooldown)) {
+      setPanel(null);
+      setStrikeDraft((d) => (d.picking ? { ...d, picking: false, cursor: null } : d));
+    }
+  }, [panel, battery, artyCooldown]);
+
   /** Orders, squads and measurements take the map back from the marker tool. */
   const { deselect: deselectMarker } = own;
   const endMarking = useCallback(() => {
     deselectMarker();
     setPanel((p) => (p === "markers" ? null : p));
   }, [deselectMarker]);
+
+  const stopStrikePicking = useCallback(() => {
+    setStrikeDraft((d) => (d.picking ? { ...d, picking: false, cursor: null } : d));
+  }, []);
 
   const lastSeq = log[log.length - 1]?.seq ?? 0;
   const select = useCallback(
@@ -186,9 +220,12 @@ export default function OpforView({ code, token }: { code: string; token: string
       setSinceSeq(lastSeq);
       setDraft(null);
       setError(null);
-      if (s) endMarking();
+      if (s) {
+        endMarking();
+        stopStrikePicking();
+      }
     },
-    [lastSeq, endMarking],
+    [lastSeq, endMarking, stopStrikePicking],
   );
 
   /** Where the newest report came from. */
@@ -255,13 +292,14 @@ export default function OpforView({ code, token }: { code: string; token: string
       setMeasuring(null);
       setRuler((r) => (r?.pending ? null : r));
       endMarking();
+      stopStrikePicking();
       // The same button again puts it away, but never a route he has already clicked together.
       setDraft((d) => {
         if (d?.gid !== group.gid || d.kind !== kind) return newDraft(kind as TaskKind, group.gid);
         return d.pts.length > 0 ? d : null;
       });
     },
-    [group, canMove, picture.closed, send, endMarking],
+    [group, canMove, picture.closed, send, endMarking, stopStrikePicking],
   );
 
   /** Nothing goes out before this. When it fails he gets it back to try again. */
@@ -282,7 +320,8 @@ export default function OpforView({ code, token }: { code: string; token: string
     setMeasured(kind);
     setMeasuring((m) => (m === kind ? null : kind));
     endMarking();
-  }, [endMarking]);
+    stopStrikePicking();
+  }, [endMarking, stopStrikePicking]);
 
   function openPanel(next: OpforPanel) {
     // The panel was only there for the marker he clicked: what it covered comes back.
@@ -291,12 +330,42 @@ export default function OpforView({ code, token }: { code: string; token: string
       return;
     }
     own.deselect();
+    if (next !== "artillery") stopStrikePicking();
     setPanel(next);
-    if (next !== "markers") return;
+    if (next !== "markers" && next !== "artillery") return;
     setDraft(null);
     setMeasuring(null);
     setRuler((r) => (r?.pending ? null : r));
   }
+
+  const toggleStrikePick = () => {
+    setDraft(null);
+    setMeasuring(null);
+    setRuler((r) => (r?.pending ? null : r));
+    endMarking();
+    setStrikeDraft((d) =>
+      d.picking
+        ? { ...d, picking: false, cursor: null }
+        : { ...d, pts: [], r: null, cursor: null, picking: true },
+    );
+  };
+
+  const requestStrike = () => {
+    if (!battery || artyCooldown || artyBusy || strikeSending || picture.closed) return;
+    const order = strikeToOrder(strikeDraft, battery);
+    if (!order) return;
+    const prev = strikeDraft;
+    setStrikeSending(true);
+    setStrikeDraft((d) => ({ ...d, pts: [], r: null, picking: false, cursor: null }));
+    setPanel(null);
+    void send(order).then((ok) => {
+      setStrikeSending(false);
+      if (!ok) {
+        setStrikeDraft(prev);
+        setPanel("artillery");
+      }
+    });
+  };
 
   // A click or drag on a marker redraws it before the browser's own click
   // comes, which then lands on the map. That one is not his.
@@ -328,6 +397,10 @@ export default function OpforView({ code, token }: { code: string; token: string
 
   function onMapClick(p: Point) {
     if (Date.now() - markerAtRef.current < 50) return;
+    if (strikePicking) {
+      setStrikeDraft((d) => strikeClick(d, { x: p.worldX, z: p.worldY }, battery));
+      return;
+    }
     if (measuring) {
       const at: [number, number] = [p.worldX, p.worldY];
       setRuler((r) => (r?.pending ? { ...r, end: at, pending: false } : { start: at, end: null, pending: true }));
@@ -343,6 +416,10 @@ export default function OpforView({ code, token }: { code: string; token: string
   }
 
   function onMapMove(p: Point) {
+    if (strikePicking) {
+      setStrikeDraft((d) => ({ ...d, cursor: { x: p.worldX, z: p.worldY } }));
+      return;
+    }
     if (measuring) {
       setRuler((r) => (r?.pending ? { ...r, end: [p.worldX, p.worldY] } : r));
       return;
@@ -356,6 +433,10 @@ export default function OpforView({ code, token }: { code: string; token: string
   // Right click = move there at once, as in every RTS. While he puts an order together it takes
   // back the last click, and with nothing left it does nothing: a click too many must not send a move.
   function onMapContext(p: Point) {
+    if (strikePicking) {
+      setStrikeDraft((d) => strikeUndo(d));
+      return;
+    }
     if (draft) {
       setDraft(undo(draft));
       return;
@@ -409,17 +490,20 @@ export default function OpforView({ code, token }: { code: string; token: string
         KeyC: () => command("checkin"),
         KeyE: () => measure("line"),
         KeyR: () => measure("radial"),
-        Space: draft ? giveOrder : lastReport,
+        Space: draft ? giveOrder : artyOpen && strikeReady(strikeDraft) ? requestStrike : lastReport,
         Escape: () => {
-          if (draft) setDraft(null);
+          if (strikePicking) stopStrikePicking();
+          else if (draft) setDraft(null);
           else if (own.selected || marking) leaveMarker();
+          else if (artyOpen) setPanel(null);
           else if (measuring || ruler) {
             setMeasuring(null);
             setRuler(null);
           } else select(null);
         },
       };
-      if (own.selected && !draft) keys.Delete = keys.Backspace = own.remove;
+      if (own.selected && !draft && !strikePicking) keys.Delete = keys.Backspace = own.remove;
+      if (strikePicking) keys.Backspace = () => setStrikeDraft((d) => strikeUndo(d));
       if (draft) {
         keys.Backspace = () => setDraft(undo(draft));
         draftOptions(draft, !!group?.vehicle).forEach((o, i) => {
@@ -477,7 +561,10 @@ export default function OpforView({ code, token }: { code: string; token: string
       }}
       // Off the map the order shows only what he clicked, without the part under the cursor.
       onPointerOver={(e) => {
-        if (draft?.cursor && !(e.target as HTMLElement).closest?.(".leaflet-container")) setDraft({ ...draft, cursor: null });
+        if (!(e.target as HTMLElement).closest?.(".leaflet-container")) {
+          if (draft?.cursor) setDraft({ ...draft, cursor: null });
+          if (strikeDraft.cursor) setStrikeDraft((d) => ({ ...d, cursor: null }));
+        }
       }}
     >
       {terrain ? (
@@ -490,7 +577,7 @@ export default function OpforView({ code, token }: { code: string; token: string
           rulerMode={measured}
           radial={radial && radial.of === ruler ? radial.mask : null}
           onHeightmapChange={setHeights}
-          cursorMode={draft || measuring ? "aggressive" : marking && !own.selected ? "container" : "off"}
+          cursorMode={draft || measuring || strikePicking ? "aggressive" : marking && !own.selected ? "container" : "off"}
           showCursorHint
           onApi={setMapApi}
           mapFocus={focus}
@@ -510,7 +597,8 @@ export default function OpforView({ code, token }: { code: string; token: string
             selection,
             onSelect: select,
             draft,
-            interactive: !draft && !measuring,
+            strikeDraft: artyOpen ? strikeDraft : null,
+            interactive: !draft && !measuring && !strikePicking,
             own: {
               markers: own.markers,
               selected: own.selected,
@@ -564,6 +652,22 @@ export default function OpforView({ code, token }: { code: string; token: string
             onClose={() => setPanel(null)}
           />
         }
+        artillery={
+          battery ? (
+            <OpforArtilleryPanel
+              battery={battery}
+              draft={strikeDraft}
+              busy={artyBusy}
+              closed={closed}
+              sending={strikeSending}
+              onDraft={setStrikeDraft}
+              onPick={toggleStrikePick}
+              onSend={requestStrike}
+              onClose={() => openPanel(null)}
+            />
+          ) : null
+        }
+        artilleryCooldown={artyCooldown}
         unread={inbox.unread}
         messages={
           <OpforMessages
@@ -646,6 +750,9 @@ export default function OpforView({ code, token }: { code: string; token: string
             />
           </button>
         )}
+        {strikePicking && (
+          <StrikePickNotice draft={strikeDraft} battery={battery} t={t} />
+        )}
         {measuring === "radial" && (
           <Notice
             icon="sight"
@@ -703,6 +810,31 @@ export default function OpforView({ code, token }: { code: string; token: string
 }
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
+
+function StrikePickNotice({
+  draft,
+  battery,
+  t,
+}: {
+  draft: StrikeDraft;
+  battery: ReturnType<typeof buildPicture>["battery"];
+  t: T;
+}) {
+  const lim = strikeLimits(battery);
+  const step = strikeMissing(draft) ?? (draft.pattern === "circle" ? "center" : "start");
+  const prev = strikePreview(draft, battery);
+  const size = strikeLength(prev);
+  const bearing = prev.pattern === "line" && prev.pts.length >= 2 ? strikeBearing(prev.pts[0], prev.pts[1]) : null;
+  const min = draft.pattern === "circle" ? lim.circleMin : lim.lineMin;
+  const max = draft.pattern === "circle" ? lim.circleMax : lim.lineMax;
+  const sub =
+    size !== null
+      ? prev.pattern === "line"
+        ? t("opfor.arty.pick.measureLine", { d: size, dir: String(bearing ?? 0).padStart(3, "0") })
+        : t("opfor.arty.pick.measureCircle", { r: size })
+      : undefined;
+  return <Notice icon="arty" ink="#f4db50" title={t(`opfor.arty.pick.${step}`, { min, max })} text={sub} />;
+}
 
 function hintFor(d: Draft, who: string, t: T): string {
   const step = missing(d);

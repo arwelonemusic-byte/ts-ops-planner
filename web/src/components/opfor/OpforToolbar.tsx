@@ -1,7 +1,8 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useT } from "@/components/LanguageProvider";
+import { formatClock } from "@/components/opfor/OpforArtilleryPanel";
 import { Icon, type IconName } from "@/components/opfor/icons";
 import { FOCUS, Ghost, HOVER, HOVER_DARK, PANEL, PLATE, SHADOW, Tip } from "@/components/opfor/ui";
 import type { OpforPrefs } from "@/lib/useOpforPrefs";
@@ -9,7 +10,7 @@ import type { OpforPrefs } from "@/lib/useOpforPrefs";
 /** What the next clicks on the map measure: a distance, or what can be seen from a place. */
 export type Measuring = "line" | "radial" | null;
 
-export type OpforPanel = "groups" | "messages" | "markers" | "settings" | null;
+export type OpforPanel = "groups" | "artillery" | "messages" | "markers" | "settings" | null;
 
 /** Tools down the left edge. New features get a button here. */
 export function OpforToolbar({
@@ -22,6 +23,8 @@ export function OpforToolbar({
   linkOk,
   code,
   groups,
+  artillery,
+  artilleryCooldown,
   messages,
   unread,
   markers,
@@ -36,6 +39,9 @@ export function OpforToolbar({
   code: string;
   /** The Groups panel, rendered beside the toolbar while it is open. */
   groups: ReactNode;
+  /** Null when the mission has no artillery battery enabled. */
+  artillery: ReactNode | null;
+  artilleryCooldown: { leftMs: number; totalMs: number; ratio: number } | null;
   messages: ReactNode;
   /** Messages from the admins he hasn't seen. */
   unread: number;
@@ -59,6 +65,14 @@ export function OpforToolbar({
           on={panel === "groups"}
           onClick={() => onPanel(panel === "groups" ? null : "groups")}
         />
+        {artillery !== null && (
+          <ArtilleryTool
+            named={names}
+            on={panel === "artillery"}
+            cooldown={artilleryCooldown}
+            onClick={() => onPanel(panel === "artillery" ? null : "artillery")}
+          />
+        )}
         <Tool
           icon="messages"
           label={t("opfor.messages")}
@@ -88,12 +102,98 @@ export function OpforToolbar({
         />
       </div>
       {panel === "groups" && groups}
+      {panel === "artillery" && artillery}
       {panel === "messages" && messages}
       {panel === "markers" && markers}
       {panel === "settings" && (
         <Settings prefs={prefs} onPrefs={onPrefs} linkOk={linkOk} code={code} onClose={() => onPanel(null)} />
       )}
     </div>
+  );
+}
+
+/** Artillery button: disabled with a circular progress ring while reloading. */
+function ArtilleryTool({
+  named,
+  on,
+  cooldown,
+  onClick,
+}: {
+  named: boolean;
+  on: boolean;
+  cooldown: { leftMs: number; totalMs: number; ratio: number } | null;
+  onClick: () => void;
+}) {
+  const { t } = useT();
+  const label = t("opfor.arty.title");
+  // Smooth 1-second local countdown between the 5-second server-clock ticks.
+  const [tick, setTick] = useState<{ base: number; at: number } | null>(null);
+  const cdLeft = cooldown?.leftMs ?? 0;
+  useEffect(() => {
+    if (cdLeft <= 0) return;
+    const base = cdLeft;
+    const start = Date.now();
+    const id = setInterval(() => setTick({ base, at: Date.now() - start }), 500);
+    return () => clearInterval(id);
+  }, [cdLeft]);
+
+  if (!cooldown) {
+    return <Tool icon="arty" label={label} named={named} on={on} onClick={onClick} />;
+  }
+  const liveLeft = tick && tick.base === cooldown.leftMs ? Math.max(0, cooldown.leftMs - tick.at) : cooldown.leftMs;
+  if (liveLeft <= 0) {
+    return <Tool icon="arty" label={label} named={named} on={on} onClick={onClick} />;
+  }
+  const ratio = Math.min(1, Math.max(0, liveLeft / cooldown.totalMs));
+  const left = formatClock(liveLeft);
+  const tip = t("opfor.arty.cooldownTip", { left });
+  const r = 15;
+  const c = 2 * Math.PI * r;
+  const dashOffset = c * (1 - ratio);
+  return (
+    <span className="group relative flex">
+      <button
+        type="button"
+        aria-label={tip}
+        aria-disabled="true"
+        disabled
+        className={`relative h-10 min-w-10 px-[9px] rounded-[10px] flex items-center text-white/45 cursor-not-allowed ${FOCUS}`}
+      >
+        <span className="relative w-[22px] h-[22px] flex items-center justify-center">
+          <svg
+            width="34"
+            height="34"
+            viewBox="0 0 36 36"
+            aria-hidden
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+          >
+            <circle cx="18" cy="18" r={r} fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth="2.5" />
+            <circle
+              cx="18"
+              cy="18"
+              r={r}
+              fill="none"
+              stroke="#f4db50"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeDasharray={c}
+              strokeDashoffset={dashOffset}
+              transform="rotate(-90 18 18)"
+            />
+          </svg>
+          <Icon name="arty" size={18} stroke={1.75} />
+        </span>
+        {named && (
+          <>
+            <span className="flex-1 pl-[10px] pr-1 text-left font-medium whitespace-nowrap">{label}</span>
+            <span className="pl-2 pr-1 text-[12px] leading-[16px] font-medium tabular-nums text-[#f4db50]">
+              {left}
+            </span>
+          </>
+        )}
+      </button>
+      {!named && <Tip side="right">{tip}</Tip>}
+    </span>
   );
 }
 

@@ -1317,7 +1317,110 @@ class Losses:
         return out
 
 
+class Artillery:
+    name = "artillery"
+    about = "Opfor PL takes over TS_AiArtilleryComponent: circle + line strikes, radio stages, real HE impacts, cooldown, pause/resume and silent loss"
+    minutes = 7
+    zero = "battery enabled"
+
+    def play(self, tb):
+        # 1. Mission has TS_AiArtilleryComponent disabled at start: no battery report
+        tb.wait(10)
+        tb.data["before"] = [r for r in tb.log.reports if r["kind"] == "battery"]
+
+        # 2. Enable TS_AiArtilleryComponent (10 rounds, 70 s cooldown, 20 s smoke) and reopen Opfor PL
+        tb.cmd("close")
+        tb.wait(3)
+        tb.cmd("artysetup", 10, 70, 20)
+        tb.wait(2)
+        old_link = tb.log.link
+        tb.mark(self.zero)
+        tb.cmd("open")
+        link = tb.wait_for("reopened link", lambda: tb.log.link if tb.log.link != old_link else None, 30)
+        tb.new_link(link)
+
+        with tb.page():
+            tb.wait_for("battery snapshot", lambda: any(r["kind"] == "battery" and r["t"] > tb.marks[self.zero] for r in tb.log.reports), 20)
+            tb.wait(4)
+            tb.cmd("artyheld")
+            tb.wait(3)
+
+            # 3. Request a circle HE strike (3 rounds, 40 m radius) at an open field near Provins
+            tx, tz = 5620, 6180
+            tb.data["target"] = (tx, tz)
+            tb.data["circle"] = tb.order(0, "strike", x=tx, z=tz, r=40, n=3)
+            # Wait for ack (~3 s), shot (~20 s), splash (30-60 s), and ready (70 s from shot)
+            tb.wait_for("strike_ack", lambda: any(r["kind"] == "strike_ack" and r["re"] == tb.data["circle"] for r in tb.log.reports), 25)
+            tb.wait_for("strike_shot", lambda: any(r["kind"] == "strike_shot" and r["re"] == tb.data["circle"] for r in tb.log.reports), 40)
+            tb.wait_for("strike_splash", lambda: any(r["kind"] == "strike_splash" and r["re"] == tb.data["circle"] for r in tb.log.reports), 80)
+            tb.wait(6)  # let all 3 shells finish landing
+            tb.wait_for("strike_ready", lambda: any(r["kind"] == "strike_ready" and r["t"] > tb.marks[self.zero] for r in tb.log.reports), 85)
+
+            # 4. Line strike (2 rounds, 120 m line)
+            tb.data["line"] = tb.order(0, "strike", pts=[5550, 6220, 5670, 6220], n=2)
+            tb.wait_for("line strike_shot", lambda: any(r["kind"] == "strike_shot" and r["re"] == tb.data["line"] for r in tb.log.reports), 45)
+            tb.wait_for("line strike_splash", lambda: any(r["kind"] == "strike_splash" and r["re"] == tb.data["line"] for r in tb.log.reports), 80)
+            tb.wait_for("line ready", lambda: sum(1 for r in tb.log.reports if r["kind"] == "strike_ready" and r["t"] > tb.marks[self.zero]) >= 2, 85)
+
+            # 5. Simulate players destroying the mortar (SetActive(false)): no report leaked, next strike is silent
+            tb.mark("mortar destroyed")
+            tb.cmd("artyactive", 0)
+            tb.wait(3)
+            tb.data["dead"] = tb.order(0, "strike", x=tx, z=tz, r=40, n=2)
+            tb.wait(15)
+
+        # 6. /opforpl off: automated artillery hold released
+        tb.cmd("close")
+        tb.wait(3)
+        tb.cmd("artyheld")
+        tb.wait(3)
+
+    def check(self, tb):
+        d = tb.data
+        t0 = tb.marks[self.zero]
+        t_dead = tb.marks["mortar destroyed"]
+        reps = [r for r in tb.log.reports if r["t"] > t0]
+        bat = next((r["data"] for r in reps if r["kind"] == "battery"), None)
+        c_ack = next((r for r in reps if r["kind"] == "strike_ack" and r["re"] == d["circle"]), None)
+        c_shot = next((r for r in reps if r["kind"] == "strike_shot" and r["re"] == d["circle"]), None)
+        c_splash = next((r for r in reps if r["kind"] == "strike_splash" and r["re"] == d["circle"]), None)
+        l_shot = next((r for r in reps if r["kind"] == "strike_shot" and r["re"] == d["line"]), None)
+        l_splash = next((r for r in reps if r["kind"] == "strike_splash" and r["re"] == d["line"]), None)
+        ready = [r for r in reps if r["kind"] == "strike_ready"]
+        dead_reps = [r for r in reps if r["t"] > t_dead and r["kind"].startswith("strike")]
+        held = []
+        explosions = []
+        for line in tb.log.raw:
+            m = tb.log.LINE.match(line)
+            if not m:
+                continue
+            body = m[2]
+            if body.startswith("ARTY_HELD "):
+                held.append(int(body.split()[1]))
+            elif body.startswith("EXPLOSION "):
+                h, mn, sc = m[1].split(":")
+                t = int(h) * 3600 + int(mn) * 60 + float(sc)
+                if t > t0:
+                    _, ex, ez = body.split()
+                    explosions.append((t, float(ex), float(ez)))
+        tx, tz = d["target"]
+        near_circle = [e for e in explosions if distance(e[1], e[2], tx, tz) <= 90]
+        near_line = [e for e in explosions if abs(e[2] - 6220) <= 60 and 5510 <= e[1] <= 5710]
+
+        out = [
+            ("disabled at start: no battery report", not d["before"], str(len(d["before"]))),
+            ("enabled on open: battery snapshot sent with 10 rounds", bool(bat) and bat.get("rem") == 10, str(bat)),
+            ("automated artillery paused while PL online, released on off", len(held) >= 2 and held[0] == 1 and held[-1] == 0, str(held)),
+            ("circle strike: ack -> shot (ETA 30-60, rem 7) -> splash", bool(c_ack and c_shot and c_splash) and 30 <= c_shot["data"].get("eta", 0) <= 60 and c_shot["data"].get("rem") == 7, f"shot={c_shot and c_shot['data']}"),
+            ("circle HE shells physically impacted near target", len(near_circle) >= 2, f"{len(near_circle)} explosions near ({tx},{tz}), total {len(explosions)}"),
+            ("line strike: shot (rem 5) -> splash and shells impacted along line", bool(l_shot and l_splash) and l_shot["data"].get("rem") == 5 and len(near_line) >= 1, f"shot={l_shot and l_shot['data']}, {len(near_line)} line explosions"),
+            ("Hammer reported ready after both cooldowns", len(ready) >= 2, f"{len(ready)} ready reports"),
+            ("mortar destroyed: no leak and complete radio silence on next request", not dead_reps, str([r["kind"] for r in dead_reps])),
+        ]
+        return out
+
+
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery)
 }

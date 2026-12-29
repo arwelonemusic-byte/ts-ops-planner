@@ -1,6 +1,6 @@
 import { readPosts, type OpforPost } from "@/lib/opforPosts";
+import { STRIKE_CIRCLE, STRIKE_LINE, STRIKE_ROUNDS, TASK_KINDS } from "@/lib/opforTypes";
 import type { GroupType, OpforData, OpforEntry, OpforMark, Roe, TaskKind } from "@/lib/opforTypes";
-import { TASK_KINDS } from "@/lib/opforTypes";
 
 // What the Opfor PL knows, derived from the session log. Pure, so the map,
 // the group list and a later debrief all read the same picture.
@@ -103,12 +103,41 @@ export interface OpforContact {
   dismissed: boolean;
 }
 
+export interface OpforStrike {
+  seq: number;
+  at: number;
+  state: "sent" | "acked" | "shot" | "done";
+  data: OpforData;
+  ackedAt: number | null;
+  shotAt: number | null;
+  eta: number | null;
+}
+
+export interface OpforBattery {
+  /** Remaining HE rounds (-1 = unlimited). */
+  rounds: number;
+  maxRounds: number;
+  cooldownMin: number;
+  cooldownMax: number;
+  circleMin: number;
+  circleMax: number;
+  lineMin: number;
+  lineMax: number;
+  /** Epoch ms; active while now < cooldownUntil. */
+  cooldownFrom: number;
+  cooldownUntil: number;
+  /** Latest fire mission, for map overlay and busy state. */
+  active: OpforStrike | null;
+}
+
 export interface OpforPicture {
   groups: OpforGroup[];
   contacts: OpforContact[];
   byId: Map<number, OpforGroup>;
   /** Fortifications and static weapons of his side, as they were at the start. */
   posts: OpforPost[];
+  /** Off-map artillery battery ("Hammer"), null when the mission has none enabled. */
+  battery: OpforBattery | null;
   /** Order seq → state, for the log. */
   orderStates: Map<number, OrderState>;
   /** The game closed the net (/opforpl off). */
@@ -117,6 +146,32 @@ export interface OpforPicture {
   closedAt: number | null;
   /** ROE was reset while the PL was disconnected, and he hasn't given an order since. */
   released: boolean;
+}
+
+/** Active strike zone shown faintly on the map until Splash (or timeout if Hammer went silent). */
+export function activeStrike(b: OpforBattery | null, now: number): OpforStrike | null {
+  const s = b?.active;
+  if (!s || s.state === "done") return null;
+  if (s.state === "sent") return now - s.at < 60_000 ? s : null;
+  if (s.state === "acked") return s.ackedAt !== null && now - s.ackedAt < 60_000 ? s : null;
+  return s.shotAt !== null && now - s.shotAt < ((s.eta ?? 60) + 15) * 1000 ? s : null;
+}
+
+/** Cooldown progress while the battery is reloading, null when ready. */
+export function batteryCooldown(b: OpforBattery | null, now: number): { leftMs: number; totalMs: number; ratio: number } | null {
+  if (!b || b.cooldownUntil <= now) return null;
+  const leftMs = b.cooldownUntil - now;
+  const totalMs = Math.max(1000, b.cooldownUntil - b.cooldownFrom);
+  return { leftMs, totalMs, ratio: Math.min(1, Math.max(0, leftMs / totalMs)) };
+}
+
+/** Hammer is currently acknowledging or calculating a fire mission. Unlocks automatically if silent. */
+export function batteryBusy(b: OpforBattery | null, now: number): boolean {
+  const s = b?.active;
+  if (!s) return false;
+  if (s.state === "sent") return now - s.at < 8_000;
+  if (s.state === "acked") return s.ackedAt !== null && now - s.ackedAt < 60_000;
+  return false;
 }
 
 /** Garrisons and the crews of fortifications only answer questions. */
@@ -179,6 +234,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   const byId = new Map<number, OpforGroup>();
   const contacts = new Map<string, OpforContact>();
   const posts: OpforPost[] = [];
+  const state: { battery: OpforBattery | null } = { battery: null };
   const orderStates = new Map<number, OrderState>();
   const asked = new Map<number, Map<number, number>>(); // gid → request seq → at
   let closed = false;
@@ -217,6 +273,15 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
     if (e.dir === "pl") {
       released = false;
       orderStates.set(e.seq, "sent");
+      if (e.kind === "strike") {
+        if (state.battery) {
+          state.battery = {
+            ...state.battery,
+            active: { seq: e.seq, at: e.at, state: "sent", data: e.data, ackedAt: null, shotAt: null, eta: null },
+          };
+        }
+        continue;
+      }
       if (!g) continue;
       if (isTask(e.kind)) {
         if (g.order && (g.order.state === "sent" || g.order.state === "acked")) {
@@ -242,10 +307,79 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
       contacts.clear();
       asked.clear();
       posts.length = 0;
+      state.battery = null;
     }
     const d = e.data;
     if (e.kind === "posts") {
       posts.push(...readPosts(d.posts));
+      continue;
+    }
+    if (e.kind === "battery") {
+      const cd = d.cd ?? 0;
+      const prev = state.battery;
+      state.battery = {
+        rounds: d.rem ?? prev?.rounds ?? 0,
+        maxRounds: d.max ?? prev?.maxRounds ?? STRIKE_ROUNDS.max,
+        cooldownMin: d.cdMin ?? prev?.cooldownMin ?? 0,
+        cooldownMax: d.cdMax ?? prev?.cooldownMax ?? 0,
+        circleMin: d.cMin ?? prev?.circleMin ?? STRIKE_CIRCLE.min,
+        circleMax: d.cMax ?? prev?.circleMax ?? STRIKE_CIRCLE.max,
+        lineMin: d.lMin ?? prev?.lineMin ?? STRIKE_LINE.min,
+        lineMax: d.lMax ?? prev?.lineMax ?? STRIKE_LINE.max,
+        cooldownFrom: cd > 0 ? e.at : 0,
+        cooldownUntil: cd > 0 ? e.at + cd * 1000 : 0,
+        active: prev?.active ?? null,
+      };
+      continue;
+    }
+    if (e.kind === "strike_ack") {
+      setOrder(undefined, e.re, "acked");
+      if (state.battery?.active?.seq === e.re) {
+        state.battery = {
+          ...state.battery,
+          active: { ...state.battery.active, state: "acked", ackedAt: e.at },
+        };
+      }
+      continue;
+    }
+    if (e.kind === "strike_shot") {
+      setOrder(undefined, e.re, "acked");
+      if (state.battery) {
+        const cd = d.cd ?? 0;
+        const active =
+          state.battery.active?.seq === e.re
+            ? { ...state.battery.active, state: "shot" as const, shotAt: e.at, eta: d.eta ?? null }
+            : state.battery.active;
+        state.battery = {
+          ...state.battery,
+          rounds: d.rem ?? state.battery.rounds,
+          cooldownFrom: cd > 0 ? e.at : state.battery.cooldownFrom,
+          cooldownUntil: cd > 0 ? e.at + cd * 1000 : state.battery.cooldownUntil,
+          active,
+        };
+      }
+      continue;
+    }
+    if (e.kind === "strike_splash") {
+      setOrder(undefined, e.re, "done");
+      if (state.battery) {
+        const active =
+          state.battery.active?.seq === e.re
+            ? { ...state.battery.active, state: "done" as const }
+            : state.battery.active;
+        state.battery = { ...state.battery, rounds: d.rem ?? state.battery.rounds, active };
+      }
+      continue;
+    }
+    if (e.kind === "strike_ready") {
+      if (state.battery) {
+        state.battery = {
+          ...state.battery,
+          rounds: d.rem ?? state.battery.rounds,
+          cooldownFrom: 0,
+          cooldownUntil: 0,
+        };
+      }
       continue;
     }
     let who = g;
@@ -361,7 +495,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   const groups = [...byId.values()].sort(
     (a, b) => Number(a.garrison) - Number(b.garrison) || a.c - b.c || a.p - b.p || a.s - b.s || a.gid - b.gid,
   );
-  return { groups, contacts: [...contacts.values()], byId, posts, orderStates, closed, closedAt, released };
+  return { groups, contacts: [...contacts.values()], byId, posts, battery: state.battery, orderStates, closed, closedAt, released };
 }
 
 /** 1 = just heard, falling to `floor` after `fullMs`. */

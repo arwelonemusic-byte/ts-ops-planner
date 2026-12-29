@@ -126,6 +126,9 @@ const CALM_INK: Record<string, string> = {
   arrived: "#7ad99a",
   clear: "#7ad99a",
   joined: "#7ad99a",
+  strike_ready: "#7ad99a",
+  strike_shot: "#f4db50",
+  strike_splash: "#ff9a52",
   refuse: "#f58a80",
   stuck: "#f58a80",
   skip: "#f4c84a",
@@ -166,6 +169,7 @@ export function messageLook(e: OpforEntry, order: OpforEntry | undefined, again 
 
 function messageIcon(e: OpforEntry, order: OpforEntry | undefined): IconName {
   if (e.kind === "ack") return "ok";
+  if (e.kind.startsWith("strike_")) return "arty";
   // The same picture as on the button of the order.
   if (e.kind === "arrived" && order?.kind === "defend") return "defend";
   if (e.kind === "leg" && order?.data.cycle) return "cycle";

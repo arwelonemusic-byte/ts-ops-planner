@@ -20,6 +20,8 @@
 // "admin <text>" is a message from an admin in the game, "admins 0" lets them all leave (nobody
 // answers the PL's messages then), "admins old" plays a mod that knows no messages.
 // "posts 80" sends that many more fortifications and guns.
+// "battery off" / "battery on" silences/restores Hammer (destroyed mortar), "battery rounds <n>" sets HE pool.
+// Pass --no-arty to simulate a mission without enemy artillery.
 //
 // Credentials: PLANNER_USER / PLANNER_PASS from the environment, else from
 // web/.env.local / web/.env (never printed).
@@ -35,6 +37,7 @@ const urlIdx = args.indexOf("--url");
 const baseUrl = (urlIdx >= 0 ? args[urlIdx + 1] : "http://localhost:3000").replace(/\/$/, "");
 const speed = args.includes("--fast") ? 4 : 1;
 const quiet = args.includes("--quiet");
+const noArty = args.includes("--no-arty");
 let code = args.find((a, i) => !a.startsWith("--") && (urlIdx < 0 || i !== urlIdx + 1));
 
 function envFromFiles(name) {
@@ -255,18 +258,78 @@ let admins = 1;
 const adminSays = (text, from = "GSO") =>
   outbox.push({ id: nextOutId++, kind: "msg", gid: 0, re: null, t: Date.now() - t0, data: { from, text } });
 
+/** Off-map artillery battery ("Hammer"). */
+const battery = {
+  enabled: !noArty,
+  active: true,
+  rem: 30,
+  max: 10,
+  cdMin: Math.round(400 / speed),
+  cdMax: Math.round(400 / speed),
+  cdUntil: 0,
+  pending: false,
+};
+function sendBattery() {
+  if (!battery.enabled) return;
+  const cd = Math.max(0, Math.ceil((battery.cdUntil - Date.now()) / 1000));
+  send("battery", null, {
+    rem: battery.rem,
+    max: battery.max,
+    cd,
+    cdMin: battery.cdMin,
+    cdMax: battery.cdMax,
+    cMin: 25,
+    cMax: 200,
+    lMin: 25,
+    lMax: 400,
+  });
+}
+function onStrike(o) {
+  const shape = o.pts?.length ? `line ${o.r}m dir ${o.dir}` : `circle r${o.r}m`;
+  console.log(`[strike ${o.seq}] ${shape} at ${o.x},${o.z}, ${o.n} rounds`);
+  if (!battery.enabled || !battery.active || battery.pending || Date.now() < battery.cdUntil) return;
+  const rounds = Math.min(Math.max(1, o.n || 1), battery.max, battery.rem >= 0 ? battery.rem : battery.max);
+  if (battery.rem === 0) return;
+  battery.pending = true;
+  later(3, () => {
+    if (!battery.active) {
+      battery.pending = false;
+      return;
+    }
+    send("strike_ack", null, { v: irnd(0, 99) }, o.seq);
+    later(20, () => {
+      battery.pending = false;
+      if (!battery.active) return;
+      if (battery.rem > 0) battery.rem = Math.max(0, battery.rem - rounds);
+      const etaWall = Math.max(8, Math.round(irnd(30, 60) / speed));
+      const cdWall = irnd(battery.cdMin, battery.cdMax);
+      battery.cdUntil = Date.now() + cdWall * 1000;
+      send("strike_shot", null, { eta: etaWall, rem: battery.rem, cd: cdWall, v: irnd(0, 99) }, o.seq);
+      setTimeout(() => {
+        if (battery.active) send("strike_splash", null, { rem: battery.rem, v: irnd(0, 99) }, o.seq);
+      }, etaWall * 1000);
+      if (battery.rem !== 0) {
+        setTimeout(() => {
+          if (battery.active && battery.rem !== 0) send("strike_ready", null, { rem: battery.rem, v: irnd(0, 99) });
+        }, cdWall * 1000);
+      }
+    });
+  });
+}
+
 function onOrder(o) {
   if (o.kind === "msg" && admins !== null) {
     console.log(`[message ${o.seq}] ${o.text}`);
     if (admins) later(3, () => adminSays(`Принял: ${o.text}`));
     return;
   }
+  if (o.kind === "strike") return onStrike(o);
   const g = groups.find((it) => it.gid === o.gid);
   const how = `${o.r ? ` r${o.r}` : ""}${o.pts?.length ? ` pts ${o.pts}` : ""}${o.cycle ? " cycle" : ""}${o.slow ? " slow" : ""}${o.dir >= 0 ? ` dir ${o.dir}` : ""}`;
   const at = o.x || o.z ? ` ${o.x},${o.z}${how}` : "";
   console.log(`[order ${o.seq}] ${g?.name ?? o.gid}: ${o.kind}${at}${o.roe ? ` ${o.roe}` : ""}`);
   if (!g || g.men <= 0 || g.gone || g.fled) return; // silence
-  if (o.kind === "checkin") return report(g, "checkin", () => ({}), o.seq);
+  if (o.kind === "checkin") return report(g, "checkin", () => ({}), o.seq, inContact(g) ? rnd(3, 5) : rnd(1, 3));
   if (o.kind === "sitrep") {
     return report(g, "sitrep", () => ({
       ...here(g), n: g.men, mood: shaken(g) ? 1 : 0,
@@ -459,6 +522,7 @@ for (const g of groups) {
     gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, ...(g.garrison ? { area: posts(g) } : {}), ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
   });
 }
+sendBattery();
 later(8, () => sendPositions(POSITIONS));
 setInterval(tick, 1500);
 setInterval(step, 1000 / speed);
@@ -492,6 +556,28 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   }
   if (cmd === "off") return send("closed", null);
   if (cmd === "posts") return sendPositions(somePositions(Number(who) || 5));
+  if (cmd === "battery") {
+    const [, sub, val] = line.trim().split(/\s+/);
+    if (sub === "off") {
+      battery.active = false;
+      return console.log("  (truth) Hammer destroyed/silenced (PL is not told)");
+    }
+    if (sub === "on") {
+      battery.active = true;
+      return console.log("  (truth) Hammer restored");
+    }
+    if (sub === "rounds") {
+      battery.rem = Number(val);
+      sendBattery();
+      return console.log(`  battery rounds: ${battery.rem}`);
+    }
+    if (sub === "ready") {
+      battery.cdUntil = 0;
+      if (battery.active) send("strike_ready", null, { rem: battery.rem, v: irnd(0, 99) });
+      return console.log("  battery ready");
+    }
+    return console.log(`  battery: active=${battery.active} rem=${battery.rem} cd=${Math.max(0, Math.ceil((battery.cdUntil - Date.now()) / 1000))}s`);
+  }
   if (!g) return console.log(cmd ? `unknown: ${line}` : "");
   if (cmd === "kill") {
     g.men = 0;
