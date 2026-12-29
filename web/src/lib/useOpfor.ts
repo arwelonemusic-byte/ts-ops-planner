@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { OpforGame } from "@/lib/opforMessages";
 import type { OpforEntry, OpforMark, OrderKind, Roe } from "@/lib/opforTypes";
 
 // Browser side of Opfor PL: takes the seat with the one-time token from the
@@ -31,6 +32,8 @@ export interface OrderInput {
   slow?: 1;
   dir?: number;
   roe?: Roe;
+  /** msg */
+  text?: string;
 }
 
 export interface OpforLink {
@@ -39,6 +42,8 @@ export interface OpforLink {
   marks: OpforMark[];
   /** null until the game server has polled at least once. */
   linkOk: boolean | null;
+  /** null until then, too. */
+  game: OpforGame | null;
   /** Server clock, refreshed every few seconds. Report ages count from it. */
   now: number;
   order: (o: OrderInput) => Promise<"ok" | "rate" | "error">;
@@ -52,6 +57,7 @@ export function useOpfor(code: string, token: string | null): OpforLink {
   const [log, setLog] = useState<OpforEntry[]>([]);
   const [marks, setMarks] = useState<OpforMark[]>([]);
   const [linkOk, setLinkOk] = useState<boolean | null>(null);
+  const [game, setGame] = useState<OpforGame | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const linkRef = useRef({ ageMs: null as number | null, heardAt: 0, offset: 0 });
   const api = `/api/opfor/${encodeURIComponent(code)}`;
@@ -74,11 +80,12 @@ export function useOpfor(code: string, token: string | null): OpforLink {
     const open = () => {
       if (cancelled) return;
       es = new EventSource(`${api}/stream`);
-      on<{ log: OpforEntry[]; marks: OpforMark[]; linkAgeMs: number | null; now: number }>(
+      on<{ log: OpforEntry[]; marks: OpforMark[]; game: OpforGame | null; linkAgeMs: number | null; now: number }>(
         "init",
         (d) => {
           setLog(d.log);
           setMarks(d.marks);
+          setGame(d.game);
           noteLink(d);
           setNow(d.now);
           setStatus("ready");
@@ -99,6 +106,7 @@ export function useOpfor(code: string, token: string | null): OpforLink {
           return at === null ? rest : [...rest, { key, at }];
         });
       });
+      on<{ game: OpforGame }>("game", (d) => setGame(d.game));
       on("ping", noteLink);
       es.addEventListener("seat", () => {
         es?.close();
@@ -181,5 +189,5 @@ export function useOpfor(code: string, token: string | null): OpforLink {
     [api],
   );
 
-  return { status, log, marks, linkOk, now, order, mark };
+  return { status, log, marks, linkOk, game, now, order, mark };
 }

@@ -58,7 +58,14 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `removed` | Men of a squad on "return fire" are deleted, as by a Game Master: no script error, everybody else goes on | ROE, reports |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
 | `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders. Garrisons say where their men are | finding and sorting groups |
+| `defences` | The list of fortifications and guns for the PL's map: everything of the enemy there once, with the right place and bearing, nothing of the players' side, and the same list after guns were lost and after a second `/opforpl` | finding fortifications, new props |
 | `vehicles` | Crews and contacts have the name of their vehicle in the reports. A crew that gets out for good says so without being asked, and takes orders for a squad on foot from then on | reports, vehicles |
+| `messages` | Messages between the PL and the admins arrive letter by letter in both directions, only admins get them, a later admin gets the history. Every player learns once that a PL is there. With made-up players, so the dialog and the hints are not seen | messages, the poll's JSON, who is told what |
+| `lone` | The last man of a squad takes orders like any squad. Told to flee and regroup he runs to the closest one and joins it, another order calls him back; that squad keeps its order and counts its losses right. One who dies on the way is never heard of, one with nobody to join says that he can't | `TS_OpforRegroup.c`, reports, losses |
+| `lonehunt` | The same man follows a squad that is on the move, and picks another one when his is wiped out | `TS_OpforRegroup.c`, movement |
+| `lonecut` | When he finds no way to two squads he says so, once, and stays under command | `TS_OpforRegroup.c`, movement |
+| `loneoff` | After `/opforpl off` no last man runs any more, and one who has joined a squad goes away with its zone | `/opforpl off`, zones |
+| `losses` | Reports name the role of everybody who is down, and only then: dead, knocked out and up again, moved to another group, wiped out before anybody could say so | reports, losses |
 | `flank`, `flankround` | The treeline of `watch` attacked from its open end, and the same attack on the game's own all-round defence, to compare with. Not in `all` | defend |
 | `guns` | The same as `defend`, but only the game itself may man the gun. PASS means Opfor PL's own code for it (`ManGuns`) is not needed. Not in `all` | a game update |
 
@@ -114,15 +121,25 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `car x z` | A US Humvee with a driver |
 | `shell x z` | One mortar shell |
 | `kill gid leader`, `kill gid gunner`, `kill gid all` | Kills those men of a squad |
+| `thin gid n`, `thin gid n leader` | Kills men until n are left, the leader last, or first |
+| `knock gid`, `revive gid` | Knocks a man out (not the leader), and puts everybody who is unconscious back on his feet |
+| `split gid` | A man (not the leader) gets a group of his own, alive, as the toolkit does with the passengers of a QRF |
+| `pin gid` | Nobody of the squad can take a step any more |
+| `count` | Writes the number of living AI soldiers on foot, on the whole map, to the log |
 | `remove gid n` | Deletes n men of a squad alive, as a Game Master does, the leader last |
 | `take gid x z` | Puts a squad down at another place, alive |
 | `bail gid`, `board gid` | A crew gets out for good, as when its vehicle is stuck, and gets in again |
 | `tripod gid` | A machine gun next to the squad, which knows it is theirs |
+| `put what x z yaw` | A `nsv`, `m2`, `mortar` or `sandbag` as a mission maker would place it. Counts for the PL's map only while the list is being made (first minute or two), so put it into `early` of the scenario |
+| `wreck x z` | Guns within 5 m of the place are gone |
+| `survey x z r` | Writes every fortification and gun around a place to the log (`SF`, `SG`, loose parts `SP`), whoever it belongs to |
 | `noguns` | Opfor PL stops seating gunners, to see what the game does by itself |
 | `player x z`, `noplayer` | Opfor PL treats that place as if a player stood there (for `/opforpl off`), or no longer |
 | `exclude gid` | What a Game Master's "exclude" does |
 | `wake gid` | Wakes a garrison, which sleeps without players |
 | `order gid kind x z` | An order straight to the mod, past the website |
+| `join n` | A made-up player number n, an admin when n is even. What his machine would get is in the log as `[TB] TOLD n ...` |
+| `msg n text` | That player writes to the PL. `^n` and `^t` become a line break and a tab |
 | `close`, `open` | `/opforpl off` and `/opforpl` |
 
 `gid` is the squad's number from the list. Coordinates are metres on Everon; the fights take place around Provins (5486 6087).
@@ -132,9 +149,10 @@ python testbed.py cmd us 5230 6360 5400 6200
 Copy a class in `scenarios.py`, change `name`, `about`, `minutes` and `zero`, and add it to `SCENARIOS` at the end.
 
 - `play(tb)` is the story: `tb.nearest(count=2)` picks squads, `tb.order(gid, "defend", x=.., z=.., r=40)` commands them, `tb.cmd("us", ...)` runs a command from the table above, `tb.wait(30)` waits, `tb.wait_for("text", test)` waits until something is true, `tb.mark("name")` remembers a moment.
-- `check(tb)` returns the expectations: `(what, True or False, measured value)`, or None instead of True or False when the run says nothing about it (UNCLEAR). Several runs share the scenario object, so keep what `check` needs in `tb.data`, never in `self`. `tb.men(gid, since, until)` are the samples of soldiers, `tb.log.groups` those of groups, `tb.log.reports` what the leaders said.
+- `early`, if it has one, is a list of commands carried out as soon as Opfor PL is open, before anybody reports in.
+- `check(tb)` returns the expectations: `(what, True or False, measured value)`, or None instead of True or False when the run says nothing about it (UNCLEAR). Several runs share the scenario object, so keep what `check` needs in `tb.data`, never in `self`. `tb.men(gid, since, until)` are the samples of soldiers, `tb.log.groups` those of groups, `tb.log.reports` what the leaders said, `tb.log.down` whom `thin` and `knock` took out.
 
-What a sample holds (one line per soldier every 3 s): place, speed, sprint, stamina, `look` (bearing his head points to), `cover` (1 = in cover), `act` (what he is doing, by class name), `role` (1 bounds, 2 covers), and when he is in a fight for a place: `area`, `rate` of fire, `age` (seconds since the last sign of the enemy), `alive`, `dead`, `toenemy` (metres), `ceased`, `held`, `friends` (men of other squads next to the enemy). New values go into `SampleMan` in `addon/Scripts/Game/AiTestbed.c` and show up by themselves.
+What a sample holds (one line per soldier every 3 s): `id` (his own number, kept when he changes his squad), place, speed, sprint, stamina, `look` (bearing his head points to), `cover` (1 = in cover), `act` (what he is doing, by class name), `role` (1 bounds, 2 covers), and when he is in a fight for a place: `area`, `rate` of fire, `age` (seconds since the last sign of the enemy), `alive`, `dead`, `toenemy` (metres), `ceased`, `held`, `friends` (men of other squads next to the enemy). New values go into `SampleMan` in `addon/Scripts/Game/AiTestbed.c` and show up by themselves.
 
 **Make sure a new check can fail:** run it once against the old code, or with a setting that breaks it. Look at why it failed: old code that lacks a field the test mod reads only gives a compile error, which proves nothing. Then use a copy of the current code with the fix switched off.
 
@@ -161,6 +179,6 @@ Everything it creates is in `work/`. The files with the website's password for t
 | `has a DATABASE_URL` | The local website would write into a real database. Remove it from `web/.env.local`. |
 | `waited ... s for: 3 squads on foot` | The mission's zones did not fill. Look for `[TS_Opfor]` in the log the message names. |
 
-It needs: Arma Reforger Server from Steam, Node, Python 3.12 or newer, the `ts-mission-builder` repo next to this one, and `PLANNER_USER` / `PLANNER_PASS` in `web/.env.local`. Other folders can be set with `REFORGER_SERVER`, `REFORGER_WB_ADDONS`, `REFORGER_ADDONS` and `TS_MISSION_BUILDER`.
+It needs: Arma Reforger Server from Steam, Node, Python 3.12 or newer, the `ts-mission-builder` repo next to this one, and `PLANNER_USER` / `PLANNER_PASS` in `web/.env.local`. Other folders can be set with `REFORGER_SERVER`, `REFORGER_WB_ADDONS`, `REFORGER_ADDONS` and `TS_MISSION_BUILDER`, other ports with `TESTBED_SITE_PORT`, `TESTBED_PROXY_PORT` (the next one is used, too) and `TESTBED_GAME_PORT`: a second copy of this repo with its own ports can run its testbed at the same time.
 
 **Never publish the test mod and never put it on a real server:** it switches Opfor PL on by itself and obeys a text file.

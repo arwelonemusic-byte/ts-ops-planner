@@ -324,6 +324,10 @@ body {
 .opfor-group:hover .opfor-card {
   display: block;
 }
+/* Leaflet's riseOnHover is lost when a report draws the marker anew under the pointer. */
+.leaflet-marker-icon:has(> .opfor-group:hover) {
+  z-index: 20000 !important;
+}
 .opfor-card b {
   font-size: 13px;
   line-height: 18px;
@@ -338,6 +342,17 @@ body {
   display: block;
   font-style: normal;
   color: rgba(255, 255, 255, 0.6);
+}
+/* Reported dead. */
+.opfor-card-kit del {
+  color: #f26f63;
+  font-weight: 500;
+  text-decoration: line-through 1px;
+}
+
+/* Opfor PL: his own markers while the clicks belong to an order or the ruler. */
+.opfor-inert * {
+  pointer-events: none !important;
 }
 
 /* Opfor PL: a report pops up over its group, stays five seconds and fades.

@@ -905,7 +905,7 @@ function ActionChip({
 /** Draggable rotation handle anchored at the selected marker's "12 o'clock"
  *  in rotation-space. Drag to rotate; bearing is north-clockwise (Reforger
  *  convention). Snaps to 5°; hold Shift for 1° steps. */
-function RotationHandle({
+export function RotationHandle({
   worldX,
   worldY,
   rotation,
@@ -1037,7 +1037,7 @@ function RotationHandle({
 
 /** Click/drag handlers, read through a ref so fresh page-level functions
  *  don't defeat the memo. */
-type PlanCallbacks = {
+export type PlanCallbacks = {
   onMarkerClick: (id: string) => void;
   onMarkerDrag: (id: string, p: ClickPoint) => void;
   onLineClick: (id: string) => void;
@@ -1177,7 +1177,7 @@ const PlanLine = memo(function PlanLine({
   );
 });
 
-const PlanMarker = memo(function PlanMarker({
+export const PlanMarker = memo(function PlanMarker({
   m,
   interactive,
   labelColor,
@@ -1227,7 +1227,7 @@ const PlanMarker = memo(function PlanMarker({
 });
 
 /** Floating duplicate/delete overlay anchored below a selected marker. */
-function MarkerActions({
+export function MarkerActions({
   worldX,
   worldY,
   onDuplicate,

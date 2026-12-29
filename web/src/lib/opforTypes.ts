@@ -7,7 +7,10 @@
 
 /** Orders move a group or change what it does; requests only want an answer. */
 export const TASK_KINDS = ["move", "defend", "sd", "withdraw"] as const;
-export const ORDER_KINDS = [...TASK_KINDS, "roe", "sitrep", "checkin"] as const;
+/** Go to nobody's radio: no group (gid 0). "msg" = a message to the admins in the game. */
+export const NO_GROUP_KINDS = ["msg"] as const;
+/** "regroup": the one man left runs to the closest squad and joins it. He finds the place himself. */
+export const ORDER_KINDS = [...TASK_KINDS, "regroup", "roe", "sitrep", "checkin", ...NO_GROUP_KINDS] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
 export type TaskKind = (typeof TASK_KINDS)[number];
 
@@ -44,6 +47,9 @@ export const REPORT_KINDS = [
   "checkin", // answer to a check-in (re)
   "leader", // a new leader took over
   "ride", // got out of their vehicle for good (veh 0), or into one (veh 1)
+  "msg", // an admin wrote to the PL (text, from), gid 0. Not a soldier, see lib/opforMessages.ts
+  "posts", // fortifications and static weapons of his side (gid 0), only for the map
+  "joined", // the last man of another squad is with them now (who, role)
 ] as const;
 /**
  * Lines from the game itself, not from a soldier. `released`: the PL was
@@ -65,7 +71,7 @@ export interface OpforData {
   gt?: string;
   /** join: what the group is called, a game string key ("#AR-Group_MGTeam") or plain text */
   name?: string;
-  /** join: what each man is, the same way ("#AR-Role_Medic") */
+  /** join, later only when men came or left: what each man is, the same way ("#AR-Role_Medic"), the dead too */
   kit?: string[];
   /** join: callsign as company, platoon, squad (1-based) */
   c?: number;
@@ -84,10 +90,17 @@ export interface OpforData {
   pz?: number;
   /** join of a garrison: where its men are, flat [x, z, men, ...], one entry per 20 m square */
   area?: number[];
+  /** posts: flat [kind, x, z, bearing, ...], see lib/opforPosts.ts */
+  posts?: number[];
   /** Men he says he has */
   n?: number;
   /** casualty: men he says he lost */
   lost?: number;
+  /** With every n of a group: what the men are he has lost so far, written like kit. Missing before 2026-12-29. */
+  down?: string[];
+  /** joined: gid of the squad that is no more, and what its last man is */
+  who?: number;
+  role?: string;
   /** contact */
   cid?: number;
   ct?: string; // inf | car | apc | tank
@@ -99,7 +112,7 @@ export interface OpforData {
   act?: string; // engage | hold
   /** fire: bearing it comes from, -1 = unknown. Defend order: bearing to watch */
   dir?: number;
-  /** refuse: pinned | mounted | broken | cannot */
+  /** refuse: pinned | mounted | broken | cannot | notalone */
   reason?: string;
   /** sitrep: hold | move | defend | search | patrol | fight */
   task?: string;
@@ -129,6 +142,9 @@ export interface OpforData {
   tone?: number;
   /** Picks one of the wordings */
   v?: number;
+  /** msg: what was written, and the admin's name in the game. The page calls all of them GSO (user, 2026-12-29). */
+  text?: string;
+  from?: string;
 }
 
 export type OpforDir = "pl" | "net" | "sys";

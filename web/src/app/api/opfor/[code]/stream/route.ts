@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireOpforSeat } from "@/lib/opforAuth";
+import { getGame } from "@/lib/opforMessages";
 import {
   getOpforSession,
   listMarks,
@@ -13,7 +14,7 @@ export const dynamic = "force-dynamic";
 const PING_MS = 4000;
 
 // Server-Sent Events for the seated Opfor PL: `init` (whole log + marks),
-// then `entry` / `mark` / `seat`, and a `ping` with the age of the game
+// then `entry` / `mark` / `seat` / `game`, and a `ping` with the age of the game
 // server's last poll and the server clock (report ages are shown against it).
 // An open stream is also what tells the game that the PL is present.
 export async function GET(
@@ -91,7 +92,7 @@ export async function GET(
         const marks = await listMarks(code);
         const session = await getOpforSession(code);
         const lastSeq = log.length ? log[log.length - 1].seq : 0;
-        send("init", { ...link(session?.lastSyncAt), plName: session?.plName ?? null, log, marks });
+        send("init", { ...link(session?.lastSyncAt), plName: session?.plName ?? null, log, marks, game: getGame(code) });
         live = true;
         for (const e of pending) {
           if (e.type === "entry" && e.entry.seq <= lastSeq) continue;

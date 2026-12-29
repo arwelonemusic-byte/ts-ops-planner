@@ -12,18 +12,23 @@
 import net from "node:net";
 import http from "node:http";
 
+// Other ports: node scripts/wb-dev-proxy.mjs <site> <listen>. <listen> + 1 is used, too.
+const SITE = Number(process.argv[2] ?? 3003);
+const LISTEN = Number(process.argv[3] ?? 3004);
+const INNER = LISTEN + 1;
+
 const mask = (s) => s.replace(/(Basic\s+)[A-Za-z0-9+/=]+/g, "$1<hidden>");
 
 http
   .createServer({ insecureHTTPParser: true }, (req, res) => {
-    const headers = { ...req.headers, host: "127.0.0.1:3003" };
+    const headers = { ...req.headers, host: `127.0.0.1:${SITE}` };
     // The engine asks for an h2c upgrade on every request; next dev treats any
     // Upgrade as a websocket attempt and drops the socket.
     delete headers.upgrade;
     delete headers.connection;
     delete headers["http2-settings"];
     const up = http.request(
-      { host: "127.0.0.1", port: 3003, method: req.method, path: req.url, headers },
+      { host: "127.0.0.1", port: SITE, method: req.method, path: req.url, headers },
       (r) => {
         console.log(`[http] ${req.method} ${req.url} -> ${r.statusCode}`);
         res.writeHead(r.statusCode ?? 502, r.headers);
@@ -40,14 +45,14 @@ http
     console.log(`[http] clientError ${e.code} ${e.message}`);
     sock.destroy();
   })
-  .listen(3005, "127.0.0.1");
+  .listen(INNER, "127.0.0.1");
 
 let n = 0;
 net
   .createServer((c) => {
     const id = ++n;
     let first = true;
-    const up = net.connect(3005, "127.0.0.1");
+    const up = net.connect(INNER, "127.0.0.1");
     c.on("data", (d) => {
       if (first && id <= 6) {
         first = false;
@@ -64,4 +69,4 @@ net
     c.on("error", () => up.destroy());
     up.on("error", () => c.destroy());
   })
-  .listen(3004, "127.0.0.1", () => console.log("proxy up on 3004"));
+  .listen(LISTEN, "127.0.0.1", () => console.log(`proxy up on ${LISTEN}`));

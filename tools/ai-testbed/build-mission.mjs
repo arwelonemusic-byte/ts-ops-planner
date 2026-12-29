@@ -64,9 +64,14 @@ const zones = [
 // Fortifications the mission maker placed, each with a crew. `posts` looks for them here.
 const NEST = "{047B9C8AAB50CE0F}PrefabsEditable/Auto/Compositions/Slotted/SlotFlatSmall/E_MachineGunNest_S_USSR_01.et";
 const CHECKPOINT = "{5AF4E84CA11058F4}PrefabsEditable/Auto/Compositions/Slotted/SlotRoadSmall/E_Checkpoint_S_USSR_01.et";
+const US_NEST = "{02C9F8198A7B9897}PrefabsEditable/Auto/Compositions/Slotted/SlotFlatSmall/E_MachineGunNest_S_US_01.et";
 const props = [
   { ref: NEST, pos: near(WILD, 150, 60), rotation: 90, defense: { sizes: ["small"] } },
   { ref: CHECKPOINT, pos: near(LEVIE, -160, 60), rotation: 0, defense: { sizes: ["small"] } },
+  // A US nest with a Soviet crew: mission makers take what looks right, the name says nothing
+  { ref: US_NEST, pos: near(WILD, -150, -60), rotation: 200, defense: { sizes: ["small"] } },
+  // The same nest, empty and far from everybody: the players' side
+  { ref: US_NEST, pos: near(WILD, 700, 0), rotation: 270 },
 ];
 
 const mission = {
@@ -97,6 +102,13 @@ const mission = {
 };
 
 const { files } = buildMissionFiles(mission, { sampleY: y });
+// A nest placed by hand in Workbench: a plain part of the world, not the editable kind
+const layer = Object.keys(files).find((f) => f.endsWith("/Props.layer"));
+files[layer] += `\nGenericEntity HandPlacedNest : "{9D720679B696FEE1}Prefabs/Compositions/Slotted/SlotFlatSmall/MachineGunNest_S_US_01_M2HB.et" {
+ coords ${near(WILD, -16, 35).join(" ")}
+ angles 0 -40 0
+}
+`;
 if (existsSync(target)) rmSync(target, { recursive: true });
 for (const [rel, text] of Object.entries(files)) {
   const abs = join(target, ...rel.split("/"));

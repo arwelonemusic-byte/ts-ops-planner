@@ -1,5 +1,7 @@
 import { hasDatabase, sql } from "@/lib/db";
+import { messageData, messageText, noteGame, type OpforGame } from "@/lib/opforMessages";
 import { hashToken, type ClaimResult } from "@/lib/plNet";
+import { POST_FIELDS, POST_KIND_MAX, POSTS_PER_REPORT } from "@/lib/opforPosts";
 import {
   DEFEND_LINE,
   DEFEND_RADIUS,
@@ -36,7 +38,8 @@ export interface OpforSession {
 export type OpforEvent =
   | { type: "entry"; entry: OpforEntry }
   | { type: "mark"; key: string; at: number | null }
-  | { type: "seat"; plUserId: string | null };
+  | { type: "seat"; plUserId: string | null }
+  | { type: "game"; game: OpforGame };
 
 export interface OpforSyncBody {
   req: number; // echoed, so the game can drop a late answer
@@ -50,6 +53,7 @@ export interface OpforSyncBody {
     data: OpforData;
   }[];
   invite: string | null; // fresh one-time token from /opforpl
+  admins: number | null; // admins on the server, null from an older mod
 }
 
 export interface OpforSyncResult {
@@ -68,6 +72,7 @@ export interface OpforSyncResult {
     cycle: number;
     slow: number;
     dir: number;
+    text: string;
   }[];
 }
 
@@ -99,6 +104,7 @@ const INT_FIELDS: Record<string, [number, number]> = {
   pz: [0, COORD_MAX],
   n: [0, 500],
   lost: [0, 500],
+  who: [1, 1_000_000],
   cid: [0, 1_000_000],
   cn: [0, 500],
   x: [0, COORD_MAX],
@@ -117,7 +123,7 @@ const WORD_FIELDS: Record<string, readonly string[]> = {
   gt: GROUP_TYPES,
   ct: ["inf", "car", "apc", "tank"],
   act: ["engage", "hold"],
-  reason: ["pinned", "mounted", "broken", "cannot"],
+  reason: ["pinned", "mounted", "broken", "cannot", "notalone"],
   task: ["hold", "move", "defend", "search", "patrol", "fight"],
   roe: ROES,
 };
@@ -144,6 +150,8 @@ function cleanData(raw: unknown): OpforData {
   if (place) out.place = place;
   const name = text(o.name, 80);
   if (name) out.name = name;
+  const role = text(o.role, 60);
+  if (role) out.role = role;
   for (const k of ["vn", "cv"]) {
     const vehicle = text(o[k], 200);
     if (vehicle) out[k] = vehicle;
@@ -152,6 +160,8 @@ function cleanData(raw: unknown): OpforData {
     const kit = o.kit.slice(0, KIT_MAX).flatMap((v) => text(v, 60) ?? []);
     if (kit.length) out.kit = kit;
   }
+  // An empty list says something, too: everybody is on his feet.
+  if (Array.isArray(o.down)) out.down = o.down.slice(0, KIT_MAX).flatMap((v) => text(v, 60) ?? []);
   if (Array.isArray(o.area)) {
     const area: number[] = [];
     for (let i = 0; i + 2 < o.area.length && i < AREA_MAX * 3; i += 3) {
@@ -161,6 +171,17 @@ function cleanData(raw: unknown): OpforData {
       if (x !== undefined && z !== undefined && n !== undefined) area.push(x, z, n);
     }
     if (area.length) out.area = area;
+  }
+  if (Array.isArray(o.posts)) {
+    const posts: number[] = [];
+    for (let i = 0; i + POST_FIELDS <= o.posts.length && i < POSTS_PER_REPORT * POST_FIELDS; i += POST_FIELDS) {
+      const kind = int(o.posts[i], 1, POST_KIND_MAX);
+      const x = int(o.posts[i + 1], 0, COORD_MAX);
+      const z = int(o.posts[i + 2], 0, COORD_MAX);
+      const dir = int(o.posts[i + 3], -1, 360);
+      if (kind !== undefined && x !== undefined && z !== undefined && dir !== undefined) posts.push(kind, x, z, dir);
+    }
+    if (posts.length) out.posts = posts;
   }
   return out as OpforData;
 }
@@ -178,15 +199,16 @@ export function parseOpforSync(raw: unknown): OpforSyncBody | null {
       const r = m as Record<string, unknown>;
       const id = int(r.id, 1, 2_000_000_000);
       if (id === undefined) continue;
+      const data = r.kind === "msg" ? messageData(r.data) : cleanData(r.data);
       // An unknown kind is still counted (id), so the game doesn't resend it
-      // forever; storeEntry skips it.
+      // forever; storeEntry skips it. The same goes for a message without text.
       outbox.push({
         id,
-        kind: typeof r.kind === "string" ? r.kind : "",
+        kind: typeof r.kind !== "string" || (r.kind === "msg" && !data.text) ? "" : r.kind,
         gid: int(r.gid, 0, 1_000_000) ?? 0,
         re: int(r.re, 1, Number.MAX_SAFE_INTEGER) ?? null,
         t: int(r.t, 0, 2_000_000_000) ?? null,
-        data: cleanData(r.data),
+        data,
       });
     }
   }
@@ -196,6 +218,7 @@ export function parseOpforSync(raw: unknown): OpforSyncBody | null {
     ack: int(o.ack, 0, Number.MAX_SAFE_INTEGER) ?? 0,
     outbox,
     invite: typeof o.invite === "string" && o.invite.length >= 8 ? o.invite.slice(0, 128) : null,
+    admins: int(o.admins, 0, 1000) ?? null,
   };
 }
 
@@ -218,6 +241,10 @@ export function parseOrder(raw: unknown): NewOrder | string {
   const o = raw as Record<string, unknown>;
   const kind = o.kind as OrderKind;
   if (!ORDER_KINDS.includes(kind)) return "kind";
+  if (kind === "msg") {
+    const line = messageText(o.text);
+    return line ? { gid: 0, kind, data: { text: line } } : "text";
+  }
   const gid = int(o.gid, 1, 1_000_000);
   if (gid === undefined) return "group";
   const data: OpforData = {};
@@ -279,6 +306,7 @@ function toInbox(e: { seq: number; gid: number; kind: string; data: OpforData })
     cycle: e.data.cycle ?? 0,
     slow: e.data.slow ?? 0,
     dir: e.data.dir ?? -1,
+    text: e.data.text ?? "",
   };
 }
 
@@ -541,7 +569,10 @@ function memSync(code: string, body: OpforSyncBody): OpforSyncResult {
 // ---------------------------------------------------------------------------
 
 export async function syncOpfor(code: string, body: OpforSyncBody): Promise<OpforSyncResult> {
-  return hasDatabase ? dbSync(code, body) : memSync(code, body);
+  const result = hasDatabase ? await dbSync(code, body) : memSync(code, body);
+  const game = noteGame(code, body.ack, body.admins);
+  if (game) emit(code, { type: "game", game });
+  return result;
 }
 
 export async function getOpforSession(code: string): Promise<OpforSession | null> {

@@ -9,7 +9,7 @@ import type { OpforPrefs } from "@/lib/useOpforPrefs";
 /** What the next clicks on the map measure: a distance, or what can be seen from a place. */
 export type Measuring = "line" | "radial" | null;
 
-export type OpforPanel = "groups" | "settings" | null;
+export type OpforPanel = "groups" | "messages" | "markers" | "settings" | null;
 
 /** Tools down the left edge. New features get a button here. */
 export function OpforToolbar({
@@ -22,6 +22,9 @@ export function OpforToolbar({
   linkOk,
   code,
   groups,
+  messages,
+  unread,
+  markers,
 }: {
   panel: OpforPanel;
   onPanel: (p: OpforPanel) => void;
@@ -33,6 +36,10 @@ export function OpforToolbar({
   code: string;
   /** The Groups panel, rendered beside the toolbar while it is open. */
   groups: ReactNode;
+  messages: ReactNode;
+  /** Messages from the admins he hasn't seen. */
+  unread: number;
+  markers: ReactNode;
 }) {
   const { t } = useT();
   const names = prefs.toolNames;
@@ -52,6 +59,21 @@ export function OpforToolbar({
           on={panel === "groups"}
           onClick={() => onPanel(panel === "groups" ? null : "groups")}
         />
+        <Tool
+          icon="messages"
+          label={t("opfor.messages")}
+          named={names}
+          on={panel === "messages"}
+          news={unread > 0 ? t("opfor.msg.unread", { n: unread }) : undefined}
+          onClick={() => onPanel(panel === "messages" ? null : "messages")}
+        />
+        <Tool
+          icon="markers"
+          label={t("opfor.markers")}
+          named={names}
+          on={panel === "markers"}
+          onClick={() => onPanel(panel === "markers" ? null : "markers")}
+        />
         <Tool icon="ruler" label={t("opfor.ruler")} hotkey="E" named={names} on={measuring === "line"} onClick={() => onMeasure("line")} />
         <Tool icon="sight" label={t("opfor.sight")} hotkey="R" named={names} on={measuring === "radial"} onClick={() => onMeasure("radial")} />
         <Tool icon="draw" label={t("opfor.draw")} named={names} />
@@ -66,6 +88,8 @@ export function OpforToolbar({
         />
       </div>
       {panel === "groups" && groups}
+      {panel === "messages" && messages}
+      {panel === "markers" && markers}
       {panel === "settings" && (
         <Settings prefs={prefs} onPrefs={onPrefs} linkOk={linkOk} code={code} onClose={() => onPanel(null)} />
       )}
@@ -80,6 +104,7 @@ function Tool({
   named,
   on = false,
   alert,
+  news,
   onClick,
 }: {
   icon: IconName;
@@ -89,6 +114,8 @@ function Tool({
   on?: boolean;
   /** Something behind this button needs a look: orange dot. */
   alert?: string;
+  /** Something new behind it: yellow dot. */
+  news?: string;
   /** Absent: not built yet. */
   onClick?: () => void;
 }) {
@@ -117,11 +144,11 @@ function Tool({
           </Tip>
         )
       )}
-      {alert && (
+      {(alert || news) && (
         <span
           role="img"
-          aria-label={alert}
-          className="absolute left-[26px] top-[5px] w-[13px] h-[13px] rounded-full bg-[#ff7a1a] border-2 border-[#202427]"
+          aria-label={alert ?? news}
+          className={`absolute left-[26px] top-[5px] w-[13px] h-[13px] rounded-full border-2 border-[#202427] ${alert ? "bg-[#ff7a1a]" : "bg-[#f4db50]"}`}
         />
       )}
     </button>
@@ -191,6 +218,7 @@ function Settings({
         </div>
         <Switch label={t("opfor.set.names")} on={prefs.toolNames} onChange={(v) => onPrefs({ toolNames: v })} />
         <Switch label={t("opfor.set.keys")} on={prefs.hotkeys} onChange={(v) => onPrefs({ hotkeys: v })} />
+        <Switch label={t("opfor.set.posts")} on={prefs.posts} onChange={(v) => onPrefs({ posts: v })} />
         <div className="min-h-10 mt-1 pt-1 border-t border-[#2e3439] flex items-center justify-between gap-2">
           <span role="status" className="flex items-center gap-[6px] font-medium" style={{ color: link.color }}>
             <Icon name={link.icon} size={16} stroke={2} />

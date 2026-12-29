@@ -169,7 +169,7 @@ export function OpforBubbles({
       const g = picture.byId.get(e.gid);
       if (!g?.pos || g.gone || closed.get(e.gid) === e.seq) continue;
       const order = e.re === null ? undefined : log.find((o) => o.seq === e.re);
-      out.push({ seq: e.seq, gid: e.gid, text: unsplit(wordReport(e, g, order, locale)), look: messageLook(e, order), at: g.pos });
+      out.push({ seq: e.seq, gid: e.gid, text: unsplit(wordReport(e, g, order, locale, picture.byId.get(e.data.who ?? 0))), look: messageLook(e, order), at: g.pos });
     }
     return out;
   }, [log, picture, closed, from, locale]);

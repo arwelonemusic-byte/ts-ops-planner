@@ -1,3 +1,4 @@
+import { readPosts, type OpforPost } from "@/lib/opforPosts";
 import type { GroupType, OpforData, OpforEntry, OpforMark, Roe, TaskKind } from "@/lib/opforTypes";
 import { TASK_KINDS } from "@/lib/opforTypes";
 
@@ -20,7 +21,7 @@ export type TroubleKind = "contact" | "casualty" | "fire" | "arty";
 export interface OpforOrder {
   seq: number;
   at: number;
-  kind: TaskKind;
+  kind: TaskKind | "regroup";
   data: OpforData;
   state: OrderState;
   /** Points of the route he has reported, 0 = none yet. */
@@ -56,8 +57,10 @@ export interface OpforGroup {
   rideType: GroupType;
   /** What it is called, a game string key or plain text. */
   name: string | null;
-  /** What his men were when he first reported, most frequent first. Losses don't change it: nobody says who fell. */
-  kit: { role: string; n: number }[];
+  /** What each of his men is, the fallen too. */
+  roles: string[];
+  /** Whom he has reported down, null = this game version never says who. */
+  fallen: string[] | null;
   men: number | null;
   menAtStart: number | null;
   pos: { x: number; z: number; at: number } | null;
@@ -78,8 +81,10 @@ export interface OpforGroup {
   order: OpforOrder | null;
   /** Oldest check-in or SITREP request he hasn't answered. */
   unansweredSince: number | null;
-  /** Taken away from the PL by a Game Master. */
+  /** Taken away from the PL by a Game Master, or its last man has joined another squad. */
   gone: boolean;
+  /** Which one that is. */
+  joined: number | null;
   /** Marked as lost by the PL. A later report brings him back. */
   lost: boolean;
 }
@@ -102,6 +107,8 @@ export interface OpforPicture {
   groups: OpforGroup[];
   contacts: OpforContact[];
   byId: Map<number, OpforGroup>;
+  /** Fortifications and static weapons of his side, as they were at the start. */
+  posts: OpforPost[];
   /** Order seq → state, for the log. */
   orderStates: Map<number, OrderState>;
   /** The game closed the net (/opforpl off). */
@@ -115,13 +122,27 @@ export interface OpforPicture {
 /** Garrisons and the crews of fortifications only answer questions. */
 export const takesOrders = (g: Pick<OpforGroup, "garrison" | "fixed">) => !g.garrison && !g.fixed;
 
-function countRoles(kit: string[] = []): OpforGroup["kit"] {
+type RoleCount = { role: string; n: number };
+
+function countRoles(roles: string[]): RoleCount[] {
   const n = new Map<string, number>();
-  for (const role of kit) n.set(role, (n.get(role) ?? 0) + 1);
+  for (const role of roles) n.set(role, (n.get(role) ?? 0) + 1);
   return [...n].map(([role, count]) => ({ role, n: count })).sort((a, b) => b.n - a.n);
 }
 
-const isTask = (k: string): k is TaskKind => (TASK_KINDS as readonly string[]).includes(k);
+/** His men by role, most frequent first: who should still be standing, and whom he has reported down. */
+export function kit(g: Pick<OpforGroup, "roles" | "fallen">): { up: RoleCount[]; down: RoleCount[] } {
+  const up = [...g.roles];
+  for (const role of g.fallen ?? []) {
+    const i = up.indexOf(role);
+    if (i >= 0) up.splice(i, 1);
+  }
+  return { up: countRoles(up), down: countRoles(g.fallen ?? []) };
+}
+
+const isTask = (k: string): k is OpforOrder["kind"] => k === "regroup" || (TASK_KINDS as readonly string[]).includes(k);
+/** One man left on foot, as far as he has said: he can be sent to the closest squad. */
+export const canRegroup = (g: OpforGroup) => takesOrders(g) && !g.gone && !g.vehicle && g.men === 1;
 const TROUBLE = new Set(["contact", "casualty", "fire", "arty"]);
 /** Lines that must not be overlooked in the log and on the map. */
 export const isHot = (kind: string) => TROUBLE.has(kind) || kind === "leader";
@@ -157,6 +178,7 @@ export function silentMinutes(g: OpforGroup, now: number): number | null {
 export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPicture {
   const byId = new Map<number, OpforGroup>();
   const contacts = new Map<string, OpforContact>();
+  const posts: OpforPost[] = [];
   const orderStates = new Map<number, OrderState>();
   const asked = new Map<number, Map<number, number>>(); // gid → request seq → at
   let closed = false;
@@ -172,6 +194,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   };
 
   for (const e of log) {
+    if (e.kind === "msg") continue; // between him and the admins
     const g = byId.get(e.gid);
 
     if (e.dir === "sys") {
@@ -218,8 +241,13 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
       byId.clear();
       contacts.clear();
       asked.clear();
+      posts.length = 0;
     }
     const d = e.data;
+    if (e.kind === "posts") {
+      posts.push(...readPosts(d.posts));
+      continue;
+    }
     let who = g;
     if (e.kind === "join") {
       who = {
@@ -235,7 +263,8 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
         type: (d.gt as GroupType) ?? (d.veh === 1 ? "veh" : "inf"),
         rideType: d.gt === "arm" ? "arm" : "veh",
         name: d.name ?? null,
-        kit: countRoles(d.kit),
+        roles: [],
+        fallen: null,
         men: d.n ?? null,
         menAtStart: d.n ?? null,
         pos: null,
@@ -249,6 +278,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
         order: null,
         unansweredSince: null,
         gone: false,
+        joined: null,
         lost: false,
       };
       byId.set(e.gid, who);
@@ -258,6 +288,8 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
     who.heardAt = e.at;
     if (d.px !== undefined && d.pz !== undefined) who.pos = { x: d.px, z: d.pz, at: e.at };
     if (d.n !== undefined) who.men = d.n;
+    if (d.kit) who.roles = d.kit;
+    if (d.down) who.fallen = d.down;
     if (d.veh !== undefined) {
       const riding = d.veh === 1;
       if (who.type === "inf" && riding) who.type = who.rideType;
@@ -272,6 +304,15 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
     if (TROUBLE.has(e.kind)) {
       who.troubleAt = e.at;
       who.trouble = e.kind as TroubleKind;
+    }
+    if (e.kind === "joined") {
+      if (d.role && !d.kit) who.roles = [...who.roles, d.role]; // a kit has him already
+      const from = d.who === e.gid ? undefined : byId.get(d.who ?? 0);
+      if (from) {
+        from.gone = true;
+        from.joined = e.gid;
+        if (from.order?.kind === "regroup") setOrder(from, from.order.seq, "done");
+      }
     }
     // Anything he says answers "are you still there?"
     asked.delete(e.gid);
@@ -310,7 +351,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   for (const m of marks) {
     if (m.key.startsWith("g:")) {
       const g = byId.get(Number(m.key.slice(2)));
-      if (g && m.at >= g.heardAt) g.lost = true;
+      if (g && g.joined === null && m.at >= g.heardAt) g.lost = true;
     } else {
       const c = contacts.get(m.key);
       if (c && m.at >= c.at) c.dismissed = true;
@@ -320,7 +361,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   const groups = [...byId.values()].sort(
     (a, b) => Number(a.garrison) - Number(b.garrison) || a.c - b.c || a.p - b.p || a.s - b.s || a.gid - b.gid,
   );
-  return { groups, contacts: [...contacts.values()], byId, orderStates, closed, closedAt, released };
+  return { groups, contacts: [...contacts.values()], byId, posts, orderStates, closed, closedAt, released };
 }
 
 /** 1 = just heard, falling to `floor` after `fullMs`. */

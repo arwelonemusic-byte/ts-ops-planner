@@ -9,12 +9,17 @@
 //   --fast   everything happens 4 times quicker
 //   --quiet  no player attack, groups only answer orders
 //
-// Commands while it runs: "kill 1'2" wipes a group silently, "attack 1'2"
+// Commands while it runs: "kill 1'2" wipes a group silently, "lone 1'2" leaves
+// one man (he says so; the order "regroup" sends him to the closest squad), "hurt 1'2" and "heal 1'2"
+// take a man out and put him back on his feet, "attack 1'2"
 // sends players at it, "arty 1'2", "gm 1'2" (Game Master takes it away),
 // "truth" prints the real state, "invite" issues a new link, "drop" stops
 // and restarts polling, "ride 2'3" lets a group leave its vehicle or get in,
 // "car 1'2" makes it see a vehicle of the players, "away" plays a PL who was disconnected for over 5
 // minutes and came back (ROE reset, orders kept), "off" is /opforpl off.
+// "admin <text>" is a message from an admin in the game, "admins 0" lets them all leave (nobody
+// answers the PL's messages then), "admins old" plays a mod that knows no messages.
+// "posts 80" sends that many more fortifications and guns.
 //
 // Credentials: PLANNER_USER / PLANNER_PASS from the environment, else from
 // web/.env.local / web/.env (never printed).
@@ -90,7 +95,7 @@ function group(s, x, z, men, extra = {}) {
     gid: nextGid++, garrison: false, c: 2, p: s[0], s: s[1], x, z, home: { x, z }, men, start: men,
     veh: false, roe: "green", task: "patrol", target: null, order: null, morale: 100,
     leaderDownUntil: 0, cid: 0, contactAt: 0, contactPending: false, sdUntil: 0, gone: false,
-    name: `${s[0]}'${s[1]}`, ...extra,
+    name: `${s[0]}'${s[1]}`, fallen: [], ...extra,
   };
 }
 const role = (n, name) => Array(n).fill(`#AR-Role_${name}`);
@@ -128,9 +133,39 @@ const players = [
   { name: "blue 2", x: 7300, z: 5300, men: 6, target: null },
 ];
 
+/** A random man of it goes down. The page hears who with the next report that has an n. */
+function fall(g) {
+  g.men--;
+  const up = [...(g.kit ?? [])];
+  for (const role of g.fallen) up.splice(up.indexOf(role), 1);
+  if (up.length) g.fallen.push(up[irnd(0, up.length - 1)]);
+}
 const inContact = (g) => players.some((p) => p.men > 0 && dist(p, g) < 350);
 const shaken = (g) => g.morale < 50;
 const tone = (g) => (shaken(g) ? 2 : inContact(g) ? 1 : 0);
+
+// ---- prepared positions --------------------------------------------------
+
+/** Fortifications and guns of the enemy side: fortification * 100 + weapon, x, z, bearing (lib/opforPosts.ts). */
+const POSITIONS = [
+  [111, 5258, 5904, 95], // nest with a PKM, crew 4'1
+  [421, 5700, 6358, 10], // checkpoint with an NSV, crew 4'2
+  [200, 5380, 6120, 330],
+  [61, 5470, 5985, -1], // mortar in the open, Provins garrison
+  [300, 4790, 7120, -1],
+];
+function somePositions(n) {
+  const kinds = [111, 121, 121, 200, 300, 411, 421, 500, 600, 600, 600, 700, 861, 21, 31, 41, 52, 61, 71, 81];
+  return Array.from({ length: n }, () => {
+    const at = groups[irnd(0, groups.length - 1)].home;
+    const kind = kinds[irnd(0, kinds.length - 1)];
+    const turns = [300, 500, 700, 861, 61, 71].includes(kind);
+    return [kind, Math.round(at.x + rnd(-350, 350)), Math.round(at.z + rnd(-350, 350)), turns ? -1 : irnd(0, 359)];
+  });
+}
+function sendPositions(list) {
+  for (let i = 0; i < list.length; i += 40) send("posts", null, { posts: list.slice(i, i + 40).flat() });
+}
 
 // ---- reports -------------------------------------------------------------
 
@@ -140,7 +175,7 @@ const t0 = Date.now();
 function send(kind, g, data = {}, re = null) {
   outbox.push({
     id: nextOutId++, kind, gid: g ? g.gid : 0, re, t: Date.now() - t0,
-    data: g ? { tone: tone(g), v: irnd(0, 99), ...(g.garrison ? {} : ride(g)), ...data } : data,
+    data: g ? { tone: tone(g), v: irnd(0, 99), ...(g.garrison ? {} : ride(g)), ...(data.n !== undefined && !g.garrison ? { down: [...g.fallen] } : {}), ...data } : data,
   });
 }
 /** In every report, as in the mod. */
@@ -153,7 +188,7 @@ function report(g, kind, make, re = null, wait = null) {
   if (shaken(g)) sec *= 2;
   sec += Math.max(0, (g.leaderDownUntil - Date.now()) / 1000) * speed;
   later(sec, () => {
-    if (g.men <= 0 || g.gone || g.fled) return;
+    if (g.men <= 0 || g.gone || g.fled || g.host) return;
     send(kind, g, make(), re);
   });
 }
@@ -185,7 +220,7 @@ function seeEnemy(g) {
 function hit(g, n) {
   const lost = Math.min(g.men, n);
   if (lost <= 0) return;
-  g.men -= lost;
+  for (let i = 0; i < lost; i++) fall(g);
   g.morale -= (60 * lost) / g.start;
   if (g.men <= 0) {
     console.log(`  (truth) ${g.name} wiped out`);
@@ -215,7 +250,17 @@ function hit(g, n) {
 
 // ---- orders --------------------------------------------------------------
 
+/** Admins on the server, null = a mod from before the messages. */
+let admins = 1;
+const adminSays = (text, from = "GSO") =>
+  outbox.push({ id: nextOutId++, kind: "msg", gid: 0, re: null, t: Date.now() - t0, data: { from, text } });
+
 function onOrder(o) {
+  if (o.kind === "msg" && admins !== null) {
+    console.log(`[message ${o.seq}] ${o.text}`);
+    if (admins) later(3, () => adminSays(`Принял: ${o.text}`));
+    return;
+  }
   const g = groups.find((it) => it.gid === o.gid);
   const how = `${o.r ? ` r${o.r}` : ""}${o.pts?.length ? ` pts ${o.pts}` : ""}${o.cycle ? " cycle" : ""}${o.slow ? " slow" : ""}${o.dir >= 0 ? ` dir ${o.dir}` : ""}`;
   const at = o.x || o.z ? ` ${o.x},${o.z}${how}` : "";
@@ -243,6 +288,16 @@ function onOrder(o) {
       return { ...here(g), moved: 0 };
     }, o.seq);
   }
+  if (o.kind === "regroup") {
+    const near = groups.filter((it) => it !== g && !it.garrison && !it.fixed && !it.veh && !it.host && !it.gone && it.men > 1);
+    if (g.men !== 1 || !near.length) return report(g, "refuse", () => ({ reason: g.men > 1 ? "notalone" : "cannot" }), o.seq);
+    return report(g, "ack", () => {
+      g.host = near.sort((a, b) => dist(a, g) - dist(b, g))[0];
+      console.log(`  (truth) ${g.name} runs to ${g.host.name}`);
+      return {};
+    }, o.seq);
+  }
+  g.host = null; // called back
   report(g, "ack", () => {
     g.order = o;
     g.sdUntil = 0;
@@ -259,9 +314,30 @@ function onOrder(o) {
 // ---- time ----------------------------------------------------------------
 
 const STEP = 1; // simulated seconds per step
+/** The last man of a squad, on his way to another one. */
+function run(g) {
+  const h = g.host;
+  const d = dist(g, h);
+  if (d > 6) {
+    g.x += ((h.x - g.x) / d) * Math.min(d, 5.4 * STEP);
+    g.z += ((h.z - g.z) / d) * Math.min(d, 5.4 * STEP);
+    return;
+  }
+  g.men = 0;
+  h.men++;
+  const left = [...(g.kit ?? [])];
+  for (const role of g.fallen) left.splice(left.indexOf(role), 1);
+  if (left[0]) h.kit = [...(h.kit ?? []), left[0]];
+  console.log(`  (truth) the last man of ${g.name} is with ${h.name}`);
+  report(h, "joined", () => ({ ...here(h), n: h.men, who: g.gid, role: left[0] }));
+}
 function step() {
   for (const g of groups) {
     if (g.men <= 0 || g.garrison) continue;
+    if (g.host) {
+      run(g);
+      continue;
+    }
     const goal = g.fled ? { x: g.x - 50, z: g.z + 50 } : (g.target ?? (g.task === "patrol" ? g.wander : null));
     if (!g.target && g.task === "patrol" && (!g.wander || dist(g, g.wander) < 10)) {
       g.wander = { x: g.home.x + rnd(-200, 200), z: g.home.z + rnd(-200, 200) };
@@ -353,7 +429,7 @@ async function tick() {
     const res = await fetch(`${baseUrl}/api/opfor/${code}/sync`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ req: ++req, ack, outbox, invite: sentInvite }),
+      body: JSON.stringify({ req: ++req, ack, outbox, invite: sentInvite, ...(admins === null ? {} : { admins }) }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status} ${await res.text()}`);
     const data = await res.json();
@@ -383,6 +459,7 @@ for (const g of groups) {
     gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, ...(g.garrison ? { area: posts(g) } : {}), ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
   });
 }
+later(8, () => sendPositions(POSITIONS));
 setInterval(tick, 1500);
 setInterval(step, 1000 / speed);
 tick();
@@ -391,6 +468,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const [cmd, who] = line.trim().split(/\s+/);
   const g = groups.find((it) => it.name === who);
   if (cmd === "invite") return newInvite();
+  if (cmd === "admin") return adminSays(line.trim().slice(6));
+  if (cmd === "admins") {
+    admins = who === "old" ? null : Number(who) || 0;
+    return console.log(`admins: ${admins ?? "old mod"}`);
+  }
   if (cmd === "truth") {
     console.table(groups.map((it) => ({
       name: it.name, men: it.men, x: Math.round(it.x), z: Math.round(it.z), task: it.task,
@@ -409,10 +491,17 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     return void setTimeout(() => send("retaken", null), 4000);
   }
   if (cmd === "off") return send("closed", null);
+  if (cmd === "posts") return sendPositions(somePositions(Number(who) || 5));
   if (!g) return console.log(cmd ? `unknown: ${line}` : "");
   if (cmd === "kill") {
     g.men = 0;
     console.log(`  (truth) ${g.name} is gone, nobody was told`);
+  } else if (cmd === "lone") {
+    if (g.men > 1) hit(g, g.men - 1);
+  } else if (cmd === "hurt") {
+    if (g.men > 1) hit(g, 1);
+  } else if (cmd === "heal") {
+    if (g.fallen.pop()) g.men++;
   } else if (cmd === "attack") {
     players[0].men = Math.max(players[0].men, 7);
     Object.assign(players[0], { target: g, sent: true, x: g.x + 300, z: g.z - 200 });

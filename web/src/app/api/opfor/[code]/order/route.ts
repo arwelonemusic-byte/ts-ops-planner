@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbError, requireOpforSeat } from "@/lib/opforAuth";
 import { insertOrder, isKnownGroup, parseOrder, takeOrderSlot } from "@/lib/opforNet";
+import { NO_GROUP_KINDS } from "@/lib/opforTypes";
 
-// Opfor PL → one group. Body: { gid, kind, x?, z?, r?, roe? }. Whether the
+// Opfor PL → one group, or the admins (kind "msg", text). Body: { gid, kind, x?, z?, r?, roe? }. Whether the
 // group is still alive is never checked or revealed here: an order to a dead
 // group is accepted like any other and simply gets no answer.
 export async function POST(
@@ -18,10 +19,12 @@ export async function POST(
     if (typeof order === "string") {
       return NextResponse.json({ error: order }, { status: 400 });
     }
-    const who = await isKnownGroup(code, order.gid);
-    if (!who) return NextResponse.json({ error: "group" }, { status: 400 });
-    if (who === "static" && order.kind !== "sitrep" && order.kind !== "checkin") {
-      return NextResponse.json({ error: "static" }, { status: 400 });
+    if (!(NO_GROUP_KINDS as readonly string[]).includes(order.kind)) {
+      const who = await isKnownGroup(code, order.gid);
+      if (!who) return NextResponse.json({ error: "group" }, { status: 400 });
+      if (who === "static" && order.kind !== "sitrep" && order.kind !== "checkin") {
+        return NextResponse.json({ error: "static" }, { status: 400 });
+      }
     }
     if (!takeOrderSlot(code)) return NextResponse.json({ error: "rate" }, { status: 429 });
     const entry = await insertOrder(code, order);

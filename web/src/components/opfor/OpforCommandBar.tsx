@@ -5,16 +5,17 @@ import { useT } from "@/components/LanguageProvider";
 import { GroupSymbol, HOT_INK, Icon, ROE_COLOR, contactSymbol, type IconName } from "@/components/opfor/icons";
 import { taskText } from "@/components/opfor/OpforGroupList";
 import { FOCUS, Ghost, HOVER, HOVER_DARK, PLATE, Tip } from "@/components/opfor/ui";
-import { silentMinutes, takesOrders, troubleNow, type OpforContact, type OpforGroup } from "@/lib/opforState";
+import { canRegroup, silentMinutes, takesOrders, troubleNow, type OpforContact, type OpforGroup } from "@/lib/opforState";
 import { SHAPES, setShape, type Draft } from "@/lib/opforDraft";
 import { contactName, gameName, groupName, kitLines, men, vehicleName } from "@/lib/opforText";
 import { ROES, type OrderKind, type Roe, type TaskKind } from "@/lib/opforTypes";
 
-const TASKS: { kind: TaskKind; key: string }[] = [
+const TASKS: { kind: TaskKind | "regroup"; key: string }[] = [
   { kind: "move", key: "M" },
   { kind: "defend", key: "D" },
   { kind: "sd", key: "S" },
   { kind: "withdraw", key: "W" },
+  { kind: "regroup", key: "F" },
 ];
 const REQUESTS = [
   { kind: "sitrep", key: "Q" },
@@ -51,6 +52,7 @@ export function draftOptions(d: Draft, vehicle: boolean): { icon: IconName; labe
 /** What can be done with the thing that is selected on the map. */
 export function OpforCommandBar({
   group,
+  host,
   contact,
   contactBy,
   now,
@@ -72,6 +74,8 @@ export function OpforCommandBar({
   onLastReport,
 }: {
   group: OpforGroup | null;
+  /** The squad its last man has joined. */
+  host: OpforGroup | null;
   contact: OpforContact | null;
   contactBy: OpforGroup | null;
   now: number;
@@ -145,6 +149,7 @@ export function OpforCommandBar({
 
   const name = groupName(group, locale);
   const kind = gameName(group.name, locale);
+  const { up, down } = kitLines(group, locale);
   const trouble = troubleNow(group, now);
   const silent = silentMinutes(group, now);
   const task = taskText(group, t, locale);
@@ -152,7 +157,7 @@ export function OpforCommandBar({
   const current: OrderKind | null =
     !group.order || group.order.state === "refused" || group.order.state === "failed" ? null : group.order.kind;
   // In a vehicle they only move.
-  const tasks = !takesOrders(group) || group.gone ? [] : TASKS.filter((o) => !group.vehicle || o.kind === "move");
+  const tasks = !takesOrders(group) || group.gone ? [] : TASKS.filter((o) => (o.kind === "regroup" ? canRegroup(group) : !group.vehicle || o.kind === "move"));
 
   const requests = (
     <div role="group" aria-label={t("opfor.asks")} className={`flex-[1_0_auto] h-11 p-[2px] flex gap-[2px] ${WELL}`}>
@@ -212,7 +217,7 @@ export function OpforCommandBar({
           <GroupSymbol group={group} size={30} opacity={group.lost || group.gone ? 0.4 : 1} />
           <span className={`ml-[2px] text-[15px] font-bold ${group.lost ? "line-through" : ""}`}>{name}</span>
           {kind && !group.gone && (
-            <span title={[kind, ...kitLines(group, locale), vehicleName(group.vehicleName, locale)].filter(Boolean).join("\n")} className="min-w-[60px] shrink-[20] truncate font-medium">
+            <span title={[kind, ...up, ...down.map((s) => `✕ ${s}`), vehicleName(group.vehicleName, locale)].filter(Boolean).join("\n")} className="min-w-[60px] shrink-[20] truncate font-medium">
               {kind}
             </span>
           )}
@@ -224,7 +229,7 @@ export function OpforCommandBar({
           )}
           <span className="ml-[6px] min-w-0 grow truncate text-white/85">
             {group.gone ? (
-              t("opfor.goneHint")
+              host ? t("opfor.joinedHint", { who: groupName(host, locale) }) : t("opfor.goneHint")
             ) : (
               <>
                 {silent !== null && (

@@ -47,9 +47,11 @@ BUILDER = Path(os.environ.get("TS_MISSION_BUILDER", HERE.parents[2] / "ts-missio
 BETTER_MARKERS = "TSBetterMarkers_686B4A229ED16D71"
 MUST_LOAD = ["TS Ops Planner", "TS AI", "TS Replay", "TS Mission Toolkit"]
 
-SITE = "http://localhost:3003"
-PROXY_PORT = 3004
-GAME_PORT = 2901  # + 1 for every further server
+# Other ports let a second copy of this repo run its own testbed at the same time.
+SITE_PORT = int(os.environ.get("TESTBED_SITE_PORT", 3003))
+SITE = f"http://localhost:{SITE_PORT}"
+PROXY_PORT = int(os.environ.get("TESTBED_PROXY_PORT", 3004))
+GAME_PORT = int(os.environ.get("TESTBED_GAME_PORT", 2901))  # + 1 for every further server
 SERVER_EXE = "ArmaReforgerServerDiag.exe"
 
 JOBS = 4  # servers at once
@@ -126,6 +128,8 @@ class Log:
         self.men = []  # dicts with t, g, i, ...
         self.groups = []
         self.reports = []  # dicts with t, g, re, kind, data
+        self.down = []  # dicts with t, g, id, role: men a command killed or knocked out
+        self.counts = []  # (t, living AI soldiers on foot), for the command `count`
         self.link = None
         self.fps = []  # (t, frames per second over the last STATS_SEC)
 
@@ -146,7 +150,7 @@ class Log:
 
     def _take(self, t, text):
         kind, _, body = text.partition(" ")
-        if kind in ("MAN", "GROUP"):
+        if kind in ("MAN", "GROUP", "DOWN"):
             row = {"t": t}
             for pair in body.split():
                 key, _, value = pair.partition("=")
@@ -154,10 +158,12 @@ class Log:
                     row[key] = float(value) if "." in value else int(value)
                 except ValueError:
                     row[key] = value
-            (self.men if kind == "MAN" else self.groups).append(row)
+            {"MAN": self.men, "GROUP": self.groups, "DOWN": self.down}[kind].append(row)
         elif kind == "REPORT":
             gid, re_seq, what, data = body.split(" ", 3)
             self.reports.append({"t": t, "g": int(gid), "re": int(re_seq), "kind": what, "data": json.loads(data)})
+        elif kind == "COUNT":
+            self.counts.append((t, int(body)))
         elif kind == "LINK":
             self.link = body.strip()
 
@@ -177,6 +183,27 @@ class Log:
 # --------------------------------------------------------------------------
 # One run
 # --------------------------------------------------------------------------
+
+
+class Page:
+    """The PL's page as the website sees it: while this is open he is online. `start` is what it gets first."""
+
+    def __init__(self, code):
+        self._answer = urllib.request.urlopen(f"{SITE}/api/opfor/{code}/stream", timeout=20)
+        for line in self._answer:
+            if line.startswith(b"data: "):
+                self.start = json.loads(line[6:])
+                return
+        raise TestbedError("the website closed the page's stream")
+
+    def close(self):
+        self._answer.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
 
 
 class Testbed:
@@ -224,8 +251,17 @@ class Testbed:
         except urllib.error.HTTPError as e:
             return {"error": f"{e.code} {e.read()[:80].decode('utf-8', 'replace')}"}
 
+    def page(self):
+        return Page(self.code)
+
+    def new_link(self, line):
+        """Takes the seat again with a link from `cmd("open")`."""
+        token = re.search(r"\?k=(\w+)", line)[1]
+        self.wait(4)  # until the game has sent it: before that the seat is still his, and lost a moment later
+        self.wait_for("the seat", lambda: self.post("claim", {"k": token}).get("ok"), 30)
+
     def order(self, gid, kind, **data):
-        """kind: move, defend (r=), sd (assault), withdraw, roe (roe=), sitrep, checkin. Returns its number."""
+        """kind: move, defend (r=), sd (assault), withdraw, regroup, roe (roe=), sitrep, checkin. Returns its number."""
         body = {"gid": gid, "kind": kind, **{k: round(v) if isinstance(v, float) else v for k, v in data.items()}}
         got = self.post("order", body)
         for _ in range(8):
@@ -406,7 +442,7 @@ class Ground:
             say("starting the local website")
             # Web files edited while it was off leave a cache that makes the page reload without end
             shutil.rmtree(WEB / ".next" / "dev", ignore_errors=True)
-            self._spawn("npm run dev -- -p 3003", "website.log", shell=True)
+            self._spawn(f"npm run dev -- -p {SITE_PORT}", "website.log", shell=True)
             for _ in range(60):
                 nap(1)
                 if answers(SITE):
@@ -415,7 +451,7 @@ class Ground:
                 raise TestbedError("the local website did not start, see work/website.log")
         # The engine can't talk to `next dev` directly, see the head of that script.
         if not answers(f"http://127.0.0.1:{PROXY_PORT}/api/opfor/ZZTEST/sync"):
-            self._spawn(["node", "scripts/wb-dev-proxy.mjs"], "proxy.log")
+            self._spawn(["node", "scripts/wb-dev-proxy.mjs", str(SITE_PORT), str(PROXY_PORT)], "proxy.log")
             nap(1.5)
 
     def _spawn(self, command, log, shell=False):
@@ -661,6 +697,9 @@ def play(scenario, stream, settings, slots):
         if stopping.is_set():
             raise Stopped()
         with rig:
+            for line in getattr(scenario, "early", ()):  # carried out as soon as Opfor PL is open
+                with open(rig.profile / "cmds.txt", "a", encoding="utf-8", newline="\n") as f:
+                    f.write(line + "\n")
             tb = rig.ready()
             stamp = f"{datetime.datetime.now():%Y-%m-%d_%H-%M-%S}_{slot}_{scenario.name}{'-stream' if stream else ''}"
             scenario.play(tb)
@@ -731,6 +770,7 @@ def batch(work, jobs):
 
 
 def main():
+    sys.stdout.reconfigure(errors="replace")  # Cyrillic into a file or an old console
     from scenarios import SCENARIOS
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

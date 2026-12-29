@@ -61,6 +61,7 @@ export function OpforGroupList({
     <li key={g.gid}>
       <Row
         g={g}
+        host={g.joined === null ? null : (picture.byId.get(g.joined) ?? null)}
         now={now}
         ago={ago}
         selected={selection?.type === "group" && selection.gid === g.gid}
@@ -116,12 +117,15 @@ function Trouble({ text, className = "" }: { text: string; className?: string })
 
 function Row({
   g,
+  host,
   now,
   ago,
   selected,
   onClick,
 }: {
   g: OpforGroup;
+  /** The squad its last man has joined. */
+  host: OpforGroup | null;
   now: number;
   ago: (at: number) => string;
   selected: boolean;
@@ -154,7 +158,7 @@ function Row({
             </span>
           )}
           <span className="ml-auto shrink-0 text-[12px] text-white/70 tabular-nums">
-            {off ? t(g.gone ? "opfor.gone" : "opfor.lost") : ago(g.heardAt)}
+            {host ? t("opfor.joined", { who: groupName(host, locale) }) : off ? t(g.gone ? "opfor.gone" : "opfor.lost") : ago(g.heardAt)}
           </span>
         </span>
         {!off && kind && <span className="text-[12px] leading-[16px]">{kind}</span>}

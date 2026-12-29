@@ -623,14 +623,14 @@ class Posts:
     about = "crews of fortifications are recognised, placed by the mission maker or by the plugin, and take no orders"
     minutes = 4
     zero = "all have reported in"
-    PROPS = {"machine gun nest": (6436, 6110), "checkpoint": (7304, 4799)}  # build-mission.mjs
+    PROPS = {"machine gun nest": (6436, 6110), "checkpoint": (7304, 4799), "US nest": (6136, 5990)}  # build-mission.mjs
     PLUGIN = (5251, 5338, 200)  # Figari: the plugin builds two on the edge of the zone
 
     def play(self, tb):
         def fixed():
             return {r["g"]: r["data"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("fix")}
 
-        tb.wait_for("four crews", lambda: len(fixed()) >= 4, 180)
+        tb.wait_for("five crews", lambda: len(fixed()) >= 5, 180)
         tb.wait(40)  # everybody else, too
         tb.log.update()
         tb.data["fixed"] = fixed()
@@ -656,7 +656,7 @@ class Posts:
         x, z, r = self.PLUGIN
         edge = [g for g, d in fixed.items() if abs(distance(d["px"], d["pz"], x, z) - r) <= 50]
         out.append(("both crews of the plugin recognised", len(edge) == 2, f"{len(edge)} of 2"))
-        out.append(("nobody else is taken for one", len(fixed) == 4, f"{len(fixed)} fixed, {len(tb.squads())} free on foot"))
+        out.append(("nobody else is taken for one", len(fixed) == 5, f"{len(fixed)} fixed, {len(tb.squads())} free on foot"))
         out.append(("the website takes no order for them", all("static" in str(s.get("error")) for s in tb.data["site"]), str(tb.data["site"][:1])))
         refused = [r["g"] for r in tb.log.reports if r["kind"] == "refuse" and r["re"] == 900000 + r["g"]]
         out.append(("the mod refuses one, too", sorted(refused) == sorted(fixed), f"{len(refused)} of {len(fixed)}"))
@@ -674,6 +674,90 @@ class Posts:
         others = [r["kind"] for r in tb.log.reports if r["data"].get("area") and r["data"].get("gk") != "garrison"]
         out.append(("only in its first report", not others and None not in tb.data["towns"], f"{len(others)} others, SITREPs answered {tb.data['towns']}"))
         out.append(("a free group still takes orders", any(r["kind"] in ("ack", "arrived") for r in tb.answers(tb.data["free"])), str([r["kind"] for r in tb.answers(tb.data["free"])])))
+        return out
+
+
+class Defences:
+    name = "defences"
+    about = "the PL's map gets the fortifications and guns of his side once, nothing of the players', and nothing changes when a gun is lost"
+    minutes = 6
+    zero = "list sent"
+    # Kind (fortification * 100 + weapon), place and bearing. Props: build-mission.mjs
+    PROPS = {
+        "Soviet nest, PKM": (111, 6436, 6110, 90),
+        "checkpoint without a gun": (400, 7304, 4799, -1),
+        "US nest with a Soviet crew": (112, 6136, 5990, 200),
+        "nest placed by hand in Workbench": (112, 6270, 6085, 320),
+    }
+    # Put next to a lone Soviet soldier at (6306, 6050)
+    PLACED = {
+        "NSV in the open": (21, 6326, 6065, 45),
+        "mortar": (61, 6300, 6080, -1),
+        "four sandbag walls": (600, 6276, 6030, -1),
+    }
+    NOT_HIS = {
+        "US nest far from everybody": (6986, 6050),
+        "US gun far from everybody": (6980, 6100),
+        "gun with a player next to it": (6345, 6035),
+        "two sandbag walls": (6332, 6012),
+    }
+    early = [
+        "put nsv 6326 6065 45",
+        "put mortar 6300 6080 120",
+        *(f"put sandbag {x} 6030 0" for x in (6270, 6274, 6278, 6282)),
+        *(f"put sandbag {x} 6012 0" for x in (6330, 6334)),
+        "put m2 6980 6100 270",
+        "put m2 6345 6035 270",
+        "player 6348 6035",
+    ]
+    PLUGIN = (5251, 5338, 200)  # Figari: two on the edge of the zone, what they are is up to the plugin
+
+    def play(self, tb):
+        tb.wait_for("the whole list", lambda: any("prepared positions complete" in line for line in tb.log.raw), 240)
+        tb.mark(self.zero)
+        tb.data["first"] = self._posts(tb)
+        tb.wait(5)
+        tb.cmd("wreck", 6326, 6065)
+        tb.cmd("wreck", 6436, 6110)
+        tb.wait(40)  # several scans
+        tb.data["later"] = self._posts(tb)
+        tb.cmd("close")
+        tb.wait(25)
+        tb.data["before"] = len(self._lists(tb))
+        tb.cmd("open")
+        tb.wait_for("the list again", lambda: len(self._lists(tb)) > tb.data["before"], 150)
+        tb.wait(75)  # long enough for a second look around, if there were one
+        tb.data["second"] = self._posts(tb, tb.data["before"])
+
+    def _lists(self, tb):
+        tb.log.update()
+        return [r["data"]["posts"] for r in tb.log.reports if r["kind"] == "posts"]
+
+    def _posts(self, tb, skip=0):
+        flat = [n for part in self._lists(tb)[skip:] for n in part]
+        return [tuple(flat[i : i + 4]) for i in range(0, len(flat), 4)]
+
+    def check(self, tb):
+        first = [tuple(p) for p in tb.data["first"]]
+        out = []
+        left = list(first)
+        for what, (kind, x, z, turn) in {**self.PROPS, **self.PLACED}.items():
+            here = [p for p in first if distance(p[1], p[2], x, z) <= 6]
+            good = len(here) == 1 and here[0][0] == kind and (here[0][3] == turn if turn < 0 else abs((here[0][3] - turn + 180) % 360 - 180) <= 4)
+            out.append((f"{what}: once, right place and bearing", good, str(here)))
+            left = [p for p in left if p not in here]
+        for what, (x, z) in self.NOT_HIS.items():
+            here = [p for p in first if distance(p[1], p[2], x, z) <= 15]
+            out.append((f"{what}: left out", not here, str(here)))
+            left = [p for p in left if p not in here]
+        x, z, r = self.PLUGIN
+        edge = [p for p in left if abs(distance(p[1], p[2], x, z) - r) <= 60 and p[0] >= 100]
+        out.append(("both of the Fortification plugin", len(edge) == 2, str(edge)))
+        rest = [p for p in left if p not in edge]
+        out.append(("nothing else", not rest, str(rest)))
+        out.append(("a lost gun changes nothing", [tuple(p) for p in tb.data["later"]] == first, f"{len(first)} positions before, {len(tb.data['later'])} after both guns were gone"))
+        second = [tuple(p) for p in tb.data["second"]]
+        out.append(("the second /opforpl sends the same list", second == first, f"{len(first)} and {len(second)} positions"))
         return out
 
 
@@ -739,7 +823,501 @@ class Vehicles:
         return out
 
 
+class Messages:
+    name = "messages"
+    about = "messages between the PL and the admins arrive letter by letter, only admins get them, and players learn once that there is a PL"
+    minutes = 4
+    zero = "the page opens"
+    # Player numbers: even = admin, see AiTestbed.c. 4 joins later.
+    ADMIN, PLAYER, LATE = 2, 3, 4
+    DOWN = 'Тест "кавычки", C:\\папка\\new, {скобки}, [1,2], 100% %1 %s <b>ё</b> — «ёлочки» 👍 конец\\'
+    LONG = "Щ" * 299 + "!"
+
+    def play(self, tb):
+        def told(player, what):
+            tb.log.update()
+            return [line for line in self._told(tb, player) if line.startswith(what)]
+
+        tb.cmd("join", self.ADMIN)
+        tb.cmd("join", self.PLAYER)
+        tb.wait_for("the admin learns that the mode is on", lambda: told(self.ADMIN, "mode"), 20)
+        tb.data["before"] = told(self.ADMIN, "mode") + told(self.PLAYER, "")
+        tb.mark(self.zero)
+        with tb.page():
+            tb.wait(8)
+            tb.data["sent"] = [self.DOWN, self.LONG, "раз", "два"]
+            for text in tb.data["sent"]:
+                tb.post("order", {"kind": "msg", "text": text})
+            tb.data["bad"] = [tb.post("order", {"kind": "msg", "text": t}) for t in ("", " \n ", 5)]
+            tb.wait(8)
+            tb.cmd("msg", self.ADMIN, self.DOWN)
+            tb.cmd("msg", self.ADMIN, "  первая^nвторая^tтретья\x07  ")
+            tb.cmd("msg", self.ADMIN, "Щ" * 299 + "!лишнее")
+            tb.cmd("msg", self.PLAYER, "я не админ")
+            tb.wait(6)
+            tb.cmd("join", self.LATE)
+            tb.wait(6)
+            tb.cmd("msg", self.LATE, "второй админ")
+            tb.wait(5)
+        tb.mark("the page is closed")
+        tb.wait(6)
+        with tb.page() as page:
+            tb.mark("the page is open again")
+            tb.data["log"] = [e for e in page.start["log"] if e["kind"] == "msg"]
+            tb.data["game"] = page.start["game"]
+            tb.wait(8)
+        link = tb.log.link
+        tb.cmd("open")
+        tb.wait_for("a second link", lambda: tb.log.link != link, 20)
+        tb.new_link(tb.log.link)
+        with tb.page():
+            tb.mark("a second link is used")
+            tb.wait(8)
+        tb.data["announced"] = {p: len(told(p, "announce")) for p in (self.ADMIN, self.PLAYER, self.LATE)}
+        tb.cmd("close")
+        tb.wait(3)
+        tb.cmd("msg", self.ADMIN, "после off")
+        tb.wait(6)
+        link = tb.log.link
+        tb.cmd("open")
+        tb.wait_for("the mode is open again", lambda: tb.log.link != link, 20)
+        tb.new_link(tb.log.link)
+        with tb.page() as page:
+            tb.mark("the mode is opened anew")
+            tb.wait(8)
+            tb.data["late"] = [e["data"]["text"] for e in page.start["log"] if e["kind"] == "msg"][-1]
+        tb.log.update()
+
+    @staticmethod
+    def _told(tb, player):
+        mark = f"[TB] TOLD {player} "
+        return [line.split(mark, 1)[1].rstrip("\r") for line in tb.log.raw if mark in line]
+
+    def check(self, tb):
+        d = tb.data
+        heard = [line.split("[TB] HEARD ", 1)[1].rstrip("\r") for line in tb.log.raw if "[TB] HEARD " in line]
+        up = [e["data"] for e in d["log"] if e["dir"] == "net"]
+        admin, player, late = (self._told(tb, p) for p in (self.ADMIN, self.PLAYER, self.LATE))
+        messages = [m for m in admin if m.startswith("message")]
+        expected = [self.DOWN, "первая вторая третья", self.LONG, "второй админ"]
+        ended = [m for m in late if m.startswith("mode")]
+        history = [m for m in late[: late.index(next(m for m in late if "второй админ" in m))] if m.startswith("message")]
+        off = [i for i, m in enumerate(admin) if m.startswith("mode on=0") or m.startswith("mode on=false")]
+        return [
+            ("the PL's messages reach the game unchanged, in order", heard == d["sent"], str(heard[0] if heard else heard)[:120]),
+            ("an empty one is not taken", all("text" in str(b.get("error")) for b in d["bad"]), str(d["bad"][:1])),
+            ("the admin's messages reach the website unchanged, one line, 300 characters", [m["text"] for m in up] == expected, str([m["text"][:60] for m in up])),
+            ("the game has all of them, and says how many admins there are", d["game"]["ack"] >= d["log"][len(d["sent"]) - 1]["seq"] and d["game"]["admins"] == 2, str(d["game"])),
+            ("the admin gets the PL's messages with a hint, his own without", [("hint=1" in m or "hint=true" in m) for m in messages[:5]] == [True] * 4 + [False], str([m[:26] for m in messages[:5]])),
+            ("and the other admin's with one", any("второй админ" in m and ("hint=1" in m or "hint=true" in m) for m in messages), ""),
+            ("a later admin gets the history without hints", len(history) == 7 and not any("hint=1" in m or "hint=true" in m for m in history), f"{len(history)} messages"),
+            ("a player who is no admin is refused and gets nothing but the announcement", [m.split(" ")[0] for m in player] == ["announce", "feedback", "announce"] and "администратор" in player[1], str(player)),
+            ("nobody is told before the page opens", len(d["before"]) == 1 and "online=0" in d["before"][0].replace("false", "0"), str(d["before"])),
+            ("one announcement in spite of a reload and a second link, none for who joined later", d["announced"] == {self.ADMIN: 1, self.PLAYER: 1, self.LATE: 0}, str(d["announced"])),
+            ("a new one when the mode is opened anew", sum(m == "announce" for m in player) == 2, ""),
+            ("after off the admin's machine forgets the mode, and a message goes nowhere", bool(off) and bool(ended) and d["late"] == "второй админ" and any("выключен" in m for m in admin), str(admin[off[0] :][:3] if off else admin[-3:])),
+        ]
+
+
+def strongest(tb, count):
+    """The squads on foot with the most men. Their size differs from run to run."""
+    squads = tb.squads()
+    ranked = sorted(squads, key=lambda g: -squads[g]["n"])
+    if len(ranked) < count:
+        raise RuntimeError(f"only {len(ranked)} squads on foot")
+    return ranked[:count]
+
+
+class Lone:
+    name = "lone"
+    about = "the last man of a squad takes orders like any squad; told to flee and regroup he runs to the closest one and joins it"
+    minutes = 11
+    zero = "one man left"
+    FIELD = (5150, 6330)  # open ground north-west of Provins
+
+    def play(self, tb):
+        b = strongest(tb, 1)[0]  # it still has to lose a man later
+        a = next(g for g in tb.nearest(count=3) if g != b)
+        x, z = self.FIELD
+        post = tb.order(b, "defend", x=5355, z=6298, r=40)
+        tb.cmd("take", a, x - 60, z - 60)
+        tb.wait_answer(post, ("arrived",), 240)
+        tb.wait(15)
+        tb.data["squads"] = [a, b]
+        tb.data["before"] = self._now(tb, b)
+        tb.data["closest"] = self._closest(tb, a)
+
+        # On his own he fights on, and takes orders
+        tb.mark("still a squad")
+        tb.cmd("thin", a, 1)
+        tb.wait(25)
+        tb.data["alone"] = tb.order(a, "move", x=x - 60, z=z - 20)
+        tb.wait_answer(tb.data["alone"], ("ack",), 60)
+        tb.wait(15)
+
+        # Told to regroup, called back on the way, and told again
+        tb.mark("called back")
+        tb.data["calls"] = [tb.order(a, "regroup")]
+        tb.wait_answer(tb.data["calls"][0], ("ack",), 60)
+        tb.wait(4)
+        tb.data["calls"].append(tb.order(a, "move", x=x - 60, z=z - 60))
+        tb.wait_answer(tb.data["calls"][1], ("ack",), 60)
+        tb.wait(20)
+        tb.data["closest"] = self._closest(tb, a)
+        tb.data["regroup"] = tb.order(a, "regroup")
+        tb.wait_answer(tb.data["regroup"], ("ack",), 60)
+        tb.mark(self.zero)
+        first = tb.wait_for("a squad that reports him", lambda: self._joined(tb, a), 300)
+        host = tb.data["host"] = first["g"]
+        tb.wait(20)
+        tb.data["after"] = self._now(tb, host)
+
+        # The squad he is in now takes orders and counts its losses like any other
+        hx, hz = tb.place(host)
+        tb.data["move"] = tb.order(host, "move", x=hx - 90, z=hz + 40)
+        tb.wait_answer(tb.data["move"], ("ack",), 60)
+        tb.mark("one of them falls")
+        tb.cmd("thin", host, first["data"]["n"] - 1)
+        tb.wait_answer(tb.data["move"], ("arrived", "stuck"), 200)
+        tb.wait(15)
+
+        # Another last man, who dies on the way
+        c = tb.data["dies"] = next(g for g in tb.nearest(x=7464, z=4739, count=2) if g != host)
+        tb.cmd("take", c, x - 160, z - 60)
+        tb.wait(8)
+        tb.cmd("thin", c, 1)
+        tb.wait(5)
+        tb.wait_answer(tb.order(c, "regroup"), ("ack",), 60)
+        tb.mark("another man left")
+        tb.wait(9)
+        tb.data["ran"] = max((m["speed"] for m in tb.men(c, tb.marks["another man left"] + 3)), default=0)
+        tb.mark("he is dead")
+        tb.cmd("kill", c, "all")
+        tb.wait(45)
+
+        # Nobody on foot left to join: he can't, and stays under command
+        for g in tb.squads():
+            if g != host:
+                tb.cmd("kill", g, "all")
+        tb.wait(5)
+        tb.mark("nobody to join")
+        tb.cmd("thin", host, 1)
+        tb.wait(20)
+        tb.data["nobody"] = tb.order(host, "regroup")
+        tb.wait(30)
+        tb.data["last"] = tb.order(host, "sitrep")
+        tb.wait(60)
+
+    def _joined(self, tb, gid):
+        return next((r for r in tb.log.reports if r["kind"] == "joined" and r["data"]["who"] == gid), None)
+
+    def _now(self, tb, gid):
+        g = [g for g in tb.log.groups if g["g"] == gid][-1]
+        return {k: g[k] for k in ("men", "task", "phase", "wp")}
+
+    def _closest(self, tb, gid):
+        """The squad whose nearest man is closest to this one, by the last samples."""
+        x, z = tb.place(gid)
+        t = tb.log.men[-1]["t"]
+        free = [g for g in tb.squads() if g != gid]
+        near = {g: min((distance(m["x"], m["z"], x, z) for m in tb.men(g, t - 3.5)), default=9999) for g in free if len({m["i"] for m in tb.men(g, t - 3.5) if m["fit"]}) >= 2}
+        return sorted((round(d), g) for g, d in near.items())[:3]
+
+    def check(self, tb):
+        d, marks = tb.data, tb.marks
+        t0 = marks[self.zero]
+        a, host = d["squads"][0], d["host"]
+        ends = [r["kind"] for r in tb.answers(d["alone"])]
+        early = [r for r in tb.log.reports if r["kind"] == "joined" and r["t"] < t0]
+        out = [("without the order he stays and takes others", "ack" in ends and not early, f"{ends}, joined {len(early)}")]
+        ends = [[r["kind"] for r in tb.answers(s)] for s in d["calls"]]
+        out.append(("another order calls him back", ends[0] == ["ack"] and "ack" in ends[1] and not early, str(ends)))
+        joins = [r for r in tb.log.reports if r["kind"] == "joined" and r["data"]["who"] == a]
+        first = joins[0]
+        off, closest = d["closest"][0]
+        # Squads walk about: a second one that is hardly further off is as good
+        good = [g for m, g in d["closest"] if m <= off * 1.3 + 30]
+        out.append(("he joins the closest squad", host in good, f"#{host}, closest was #{closest} at {off} m"))
+        out.append(("it is reported once", len(joins) == 1, f"{len(joins)} reports, {first['t'] - t0:.0f} s after he set out"))
+        man = next((m for m in tb.men(a, t0 + 3)), None)
+        # Rough ground brings a sprint down to 3 m/s and less, so the pace alone says little; a normal move never sprints
+        way = [m for m in tb.men(a, t0 + 6) if m["id"] == man["id"]]
+        sprints = sum(m["sprint"] for m in way)
+        pace = middle([m["speed"] for m in way]) if way else 0
+        out.append(("he sprints all the way", bool(way) and sprints >= 0.9 * len(way) and pace >= 2.5, f"{sprints} of {len(way)} samples, {pace:.1f} m/s"))
+        there = next((m["t"] for m in tb.men(host, t0) if m["id"] == man["id"]), None)
+        out.append(("he is in the squad before it reports him", there is not None and there <= first["t"] + 3, f"{first['t'] - (there or 0):.0f} s before"))
+        men = {m["id"] for m in tb.men(host, first["t"] - 3.5, first["t"] + 0.5) if m["fit"]}
+        out.append(("the report counts him", first["data"]["n"] == len(men) and man["id"] in men and bool(first["data"].get("role")), f"n {first['data']['n']}, {len(men)} men, {first['data'].get('role')}"))
+        if host == d["squads"][1]:
+            b, n = d["before"], d["after"]
+            out.append(("that squad keeps its order", (n["task"], n["phase"], n["wp"]) == (b["task"], b["phase"], b["wp"]), f"{b} -> {n}"))
+        ends = [r["kind"] for r in tb.answers(d["move"])]
+        out.append(("it takes the next one", ends[:1] == ["ack"] and "arrived" in ends, str(ends)))
+        t1 = marks["one of them falls"]
+        loss = next((r["data"] for r in tb.log.reports if r["g"] == host and r["kind"] == "casualty" and r["t"] > t1), None)
+        fell = [m["role"] for m in tb.log.down if m["g"] == host and t1 - 1 < m["t"] < t1 + 5]
+        out.append(("its next loss is counted right", loss is not None and loss["lost"] == 1 and loss["n"] == first["data"]["n"] - 1 and loss["down"][-1:] == fell, f"{loss}, fell {fell}"))
+        c, t2 = d["dies"], marks["another man left"]
+        said = [r["kind"] for r in tb.log.reports if (r["g"] == c and r["t"] > t2) or (r["kind"] == "joined" and r["data"]["who"] == c)]
+        out.append(("nobody hears of one who dies on the way", (not said) if d["ran"] >= 3 else None, f"{said}, was running at {d['ran']} m/s"))
+        end = next((r["data"] for r in tb.answers(d["last"])), None)
+        no = [(r["kind"], r["data"].get("reason")) for r in tb.answers(d["nobody"])]
+        out.append(("with nobody to join he says that he can't", no == [("refuse", "cannot")], str(no)))
+        out.append(("and stays under command", end is not None and end["n"] == 1, str(end)))
+        lost = next((r["data"] for r in tb.log.reports if r["g"] == host and r["kind"] in ("casualty", "leader", "sitrep") and r["t"] > marks["nobody to join"]), None)
+        out.append(("and reports who fell", lost is not None and len(lost["down"]) == first["data"]["n"] - 1, str(lost and lost["down"])))
+        return out
+
+
+class LoneHunt:
+    name = "lonehunt"
+    about = "a last man told to regroup follows a squad that is on the move, and picks another when his is wiped out"
+    minutes = 8
+    zero = "one man left"
+
+    def play(self, tb):
+        a, b, c = tb.nearest(count=3)
+        far = [g for g in tb.squads() if g not in (a, b, c)]
+        for i, g in enumerate(far[1:]):
+            tb.cmd("take", g, 7300 + i * 60, 4700)  # out of the way
+        bx, bz = tb.place(b)
+        tb.cmd("take", a, bx + 130, bz - 30)
+        # The others near Provins must not be closer
+        tb.cmd("take", c, bx + 60, bz + 420)
+        tb.wait(5)
+        tb.data["move"] = tb.order(b, "move", x=bx - 420, z=bz + 60)
+        tb.wait_answer(tb.data["move"], ("ack",), 60)
+        tb.wait(20)
+        tb.data["squads"] = [a, b, c]
+        tb.cmd("thin", a, 1)
+        tb.wait(3)
+        tb.wait_answer(tb.order(a, "regroup"), ("ack",), 60)
+        tb.mark(self.zero)
+        self._until(tb, a, 420)
+
+        # His squad is wiped out while he runs to it
+        d = tb.data["far"] = far[0]
+        x, z = tb.place(b)
+        tb.cmd("take", c, x + 380, z + 150)
+        tb.cmd("take", d, x + 300, z - 60)
+        tb.wait(12)
+        tb.cmd("thin", d, 1)
+        tb.wait(3)
+        tb.wait_answer(tb.order(d, "regroup"), ("ack",), 60)
+        tb.mark("another man left")
+        tb.wait(5)
+        first = tb.data["first"] = self._targets(tb, d)
+        tb.cmd("kill", first[-1], "all")
+        self._until(tb, d, 420)
+        tb.data["then"] = self._targets(tb, d)
+
+    def _until(self, tb, gid, limit):
+        for _ in range(limit // 5):
+            tb.wait(5)
+            if self._joined(tb, gid):
+                break
+
+    def _joined(self, tb, gid):
+        return next((r for r in tb.log.reports if r["kind"] == "joined" and r["data"]["who"] == gid), None)
+
+    def _targets(self, tb, gid):
+        """Whom he ran to, one after the other."""
+        lines = [line for line in tb.log.raw if f"#{gid} " in line and ": runs to #" in line]
+        return [int(line.split("runs to #")[1].split(" ")[0]) for line in lines]
+
+    def check(self, tb):
+        d = tb.data
+        a, b, _ = d["squads"]
+        t0 = tb.marks[self.zero]
+        got = self._joined(tb, a)
+        out = [("he catches up with a squad on the move", got is not None, f"#{got['g']} after {got['t'] - t0:.0f} s, he ran to {self._targets(tb, a)}" if got else f"never, ran to {self._targets(tb, a)}")]
+        ends = [r["kind"] for r in tb.answers(d["move"])]
+        out.append(("that squad gets where it was sent", "arrived" in ends, str(ends)))
+        got = self._joined(tb, d["far"])
+        out.append(("he picks another when his is wiped out", got is not None and got["g"] != d["first"][-1], f"first {d['first']}, all {d['then']}, joined #{got['g'] if got else '-'}"))
+        return out
+
+
+class LoneCut:
+    name = "lonecut"
+    about = "a last man told to regroup who finds no way to two squads says so and stays under command"
+    minutes = 17
+    zero = "one man left"
+
+    def play(self, tb):
+        a, b = tb.nearest(count=2)
+        x, z = tb.place(b)
+        tb.cmd("take", a, x - 260, z + 160)
+        tb.wait(8)
+        tb.data["gid"] = a
+        tb.cmd("thin", a, 1)
+        tb.wait(3)
+        tb.cmd("pin", a)  # stands for every reason why he can't get there
+        tb.data["regroup"] = tb.order(a, "regroup")
+        tb.mark(self.zero)
+        for _ in range(90):
+            tb.wait(10)
+            if self._back(tb, a):
+                break
+        tb.mark("he gave up")
+        tb.wait(5)
+        tb.data["sitrep"] = tb.order(a, "sitrep")
+        tb.wait(150)
+
+    def _back(self, tb, gid):
+        return next((seconds_of(line) for line in tb.log.raw if f"#{gid} " in line and "did not get to another squad" in line), None)
+
+    def check(self, tb):
+        a, t0 = tb.data["gid"], tb.marks[self.zero]
+        back = self._back(tb, a)
+        out = [("he gives up", back is not None, f"after {back - t0:.0f} s" if back else "never")]
+        runs = [seconds_of(line) for line in tb.log.raw if f"#{a} " in line and ": runs to #" in line]
+        out.append(("he tried two squads, and no third later", len(runs) == 2 and (back or 0) > runs[-1], f"{len(runs)}"))
+        said = [(r["kind"], r["data"].get("n")) for r in tb.log.reports if r["g"] == a and r["t"] > t0]
+        ends = [r["kind"] for r in tb.answers(tb.data["regroup"])]
+        out.append(("he says that he can't get there, once", ends == ["ack", "stuck"], str(ends)))
+        out.append(("he still answers", bool(tb.answers(tb.data["sitrep"])), str(said)))
+        return out
+
+
+class LoneOff:
+    name = "loneoff"
+    about = "after /opforpl off no last man runs any more, and one who has joined a squad goes away with its zone"
+    minutes = 6
+    zero = "off"
+
+    def play(self, tb):
+        a, b, c = tb.nearest(count=3)
+        x, z = tb.place(b)
+        tb.cmd("take", a, x - 50, z - 50)
+        tb.wait(10)
+        tb.cmd("thin", a, 1)
+        tb.wait(3)
+        tb.order(a, "regroup")
+        host = tb.wait_for("a squad that reports him", lambda: [r for r in tb.log.reports if r["kind"] == "joined"], 120)[0]["g"]
+        c = c if host == b else b
+        tb.data["squads"] = [host, c]
+        tb.data["joiner"] = next(m["id"] for m in tb.men(a) if m["fit"] and m["t"] > tb.log.down[-1]["t"])
+        tb.cmd("take", c, x - 420, z + 100)
+        tb.wait(5)
+        tb.cmd("thin", c, 1)
+        tb.wait(3)
+        tb.wait_answer(tb.order(c, "regroup"), ("ack",), 60)
+        tb.wait(7)
+        x, z = tb.place(c)
+        tb.cmd("player", round(x), round(z))  # keeps the zone of all three
+        tb.wait(1)
+        tb.mark(self.zero)
+        tb.cmd("close")
+        tb.wait(6)
+        tb.data["stop"] = tb.place(c)
+        tb.cmd("thin", host, 1, "leader")  # the newcomer is the last to go
+        tb.wait(56)
+        tb.cmd("count")
+        tb.wait(3)
+        tb.mark("nobody near")
+        tb.cmd("noplayer")
+        tb.wait(60)
+        tb.cmd("count")
+        tb.wait(3)
+
+    def check(self, tb):
+        d, off = tb.data, tb.marks[self.zero]
+        host, c = d["squads"]
+        fast = max((m["speed"] for m in tb.men(c, off - 6, off)), default=0)
+        far = max((distance(m["x"], m["z"], *d["stop"]) for m in tb.men(c, off + 6, tb.marks["nobody near"])), default=999)
+        out = [("a man on his way stops and holds", (far <= 45) if fast >= 3 else None, f"was running at {fast} m/s, then within {far:.0f} m")]
+        # Without an order from the PL he goes on with the mission's own patrol, at a walk
+        pace = max((m["speed"] for m in tb.men(host, off + 13, tb.marks["nobody near"])), default=99)
+        tasks = {g["task"] for g in tb.log.groups if g["g"] == host and g["t"] > off + 13}
+        out.append(("the last man of the squad he joined runs to nobody", pace <= 3 and "regroup" not in tasks, f"{pace} m/s at most, task {tasks}"))
+        ids = {m["id"] for m in tb.men(host, off + 13)}
+        out.append(("that is the one who had joined it", ids == {d["joiner"]} or None, f"{ids}, he is {d['joiner']}"))
+        late = [r["kind"] for r in tb.log.reports if r["t"] > off + 1 and r["kind"] != "closed"]
+        out.append(("nobody reports anything", not late, str(late)))
+        out.append(("everybody goes away with the zones, he too", tb.log.counts[-1][1] == 0 and tb.log.counts[0][1] > 0, str([n for _, n in tb.log.counts])))
+        return out
+
+
+class Losses:
+    name = "losses"
+    about = "leaders say who is down, by role, and only what they have reported"
+    minutes = 8
+    zero = "first man falls"
+
+    def play(self, tb):
+        a, b = strongest(tb, 2)
+        tb.data["squads"] = [a, b]
+        tb.data["kit"] = next(r["data"]["kit"] for r in tb.log.reports if r["kind"] == "join" and r["g"] == a)
+        n = len(tb.data["kit"])
+        tb.mark(self.zero)
+        tb.cmd("thin", a, n - 1)
+        tb.wait(20)
+        tb.mark("one is knocked out")
+        tb.cmd("knock", a)
+        tb.wait(20)
+        tb.mark("he comes round")
+        tb.cmd("revive", a)
+        tb.wait(6)
+        tb.data["fit"] = len({m["id"] for m in tb.men(a, tb.log.men[-1]["t"] - 3.5) if m["fit"]})
+        tb.data["sitrep"] = tb.order(a, "sitrep")
+        tb.wait(20)
+        tb.mark("one leaves alive")
+        tb.cmd("split", a)
+        tb.wait(20)
+        tb.data["sitrep2"] = tb.order(a, "sitrep")
+        tb.wait(20)
+        tb.mark("the leader falls")
+        tb.cmd("thin", a, n - 3, "leader")
+        tb.wait(150)
+        # Both at once: nobody is left to say it
+        tb.mark("both squads wiped out")
+        tb.cmd("kill", a, "all")
+        tb.cmd("kill", b, "all")
+        tb.wait(5)
+        tb.data["asked"] = [tb.order(a, "sitrep"), tb.order(b, "sitrep")]
+        tb.wait(60)
+
+    def check(self, tb):
+        d, marks = tb.data, tb.marks
+        a, b = d["squads"]
+        n = len(d["kit"])
+
+        def said(kind, since):
+            return next((r["data"] for r in tb.log.reports if r["g"] == a and r["kind"] == kind and r["t"] > marks[since]), None)
+
+        def fell(since):
+            return [m["role"] for m in tb.log.down if m["g"] == a and marks[since] - 1 < m["t"] < marks[since] + 5]
+
+        dead = fell(self.zero)
+        first = said("casualty", self.zero)
+        out = [("the first loss has his role", bool(first) and first["down"] == dead and (first["lost"], first["n"]) == (1, n - 1), f"{first and first['down']}, fell {dead}")]
+        out.append(("his first report names nobody", all(not r["data"].get("down") for r in tb.log.reports if r["kind"] == "join"), ""))
+        out.append(("never before the leader says it", not any(r["data"].get("down") for r in tb.log.reports if r["g"] == a and r["t"] < marks[self.zero]), ""))
+        out_cold = fell("one is knocked out")
+        second = said("casualty", "one is knocked out")
+        out.append(("a man knocked out counts as down", (sorted(second["down"]) == sorted(dead + out_cold)) if second else None, f"{second and second['down']}, fell {dead + out_cold}"))
+        up = next((r["data"] for r in tb.answers(d["sitrep"])), None)
+        woke = d["fit"] == n - 1
+        out.append(("up again he is not down any more", (bool(up) and up["down"] == dead and up["n"] == n - 1) if woke else None, f"{up and up['down']}, {up and up['n']} men, {d['fit']} on their feet"))
+        left = next((r["data"] for r in tb.answers(d["sitrep2"])), None)
+        false = [r["data"] for r in tb.log.reports if r["g"] == a and r["kind"] == "casualty" and marks["one leaves alive"] < r["t"] < marks["the leader falls"]]
+        good = bool(left) and not false and left["down"] == dead and left["n"] == n - 2 and len(left.get("kit", [])) == n - 1
+        out.append(("one who went to another group is no loss", good if woke else None, f"{left}, casualty reports {false}"))
+        chief = said("leader", "the leader falls")
+        now = dead + fell("the leader falls")
+        out.append(("the next leader names them, too", bool(chief) and sorted(chief["down"]) == sorted(now), f"{chief and chief['down']}, fell {now}"))
+        late = [(r["g"], r["kind"]) for r in tb.log.reports if r["g"] in (a, b) and r["t"] > marks["both squads wiped out"]]
+        out.append(("wiped out, nobody says anything", not late, str(late)))
+        other = [r for r in tb.log.reports if r["g"] == b and r["data"].get("down")]
+        out.append(("a squad that never reported a loss has none", not other, str(len(other))))
+        towns = [r for r in tb.log.reports if "down" in r["data"] and r["data"].get("gk") == "garrison"]
+        out.append(("garrisons name nobody", not towns, str(len(towns))))
+        return out
+
+
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Vehicles)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses)
 }

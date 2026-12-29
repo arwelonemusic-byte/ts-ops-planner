@@ -100,7 +100,7 @@ export const OpforLog = memo(function OpforLog({
                 look={mine ? null : messageLook(e, order, again.has(e.seq))}
                 head={mine ? t("opfor.log.youTo", { who: name }) : name}
                 time={clock(e.at)}
-                text={mine ? wordOrder(e, g, locale) : wordReport(e, g, order, locale)}
+                text={mine ? wordOrder(e, g, locale) : wordReport(e, g, order, locale, picture.byId.get(e.data.who ?? 0))}
                 state={mine ? picture.orderStates.get(e.seq) : undefined}
                 onClick={() => onOpen(e)}
               />

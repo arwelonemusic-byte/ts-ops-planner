@@ -9,18 +9,21 @@ import { OpforCommandBar, draftOptions, type Placing } from "@/components/opfor/
 import { OpforGroupList } from "@/components/opfor/OpforGroupList";
 import { OpforLog } from "@/components/opfor/OpforLog";
 import type { Selection } from "@/components/opfor/OpforMap";
+import { OpforMessages, useOpforMessages } from "@/components/opfor/OpforMessages";
+import { OpforMarkerPanel } from "@/components/opfor/OpforMarkerPanel";
 import { OpforToolbar, type Measuring, type OpforPanel } from "@/components/opfor/OpforToolbar";
 import { FOCUS, HOVER, HOVER_DARK, PANEL, PLATE, SHADOW, Tip } from "@/components/opfor/ui";
 import type { HeightmapSampler } from "@/lib/heightmap";
 import { HUB_URL } from "@/lib/hubLink";
 import { MAPS, findMap } from "@/lib/maps";
 import { click, lineLength, missing, newDraft, nextStep, preview, routeLength, toOrder, undo, type Draft } from "@/lib/opforDraft";
-import { buildPicture, type OpforGroup } from "@/lib/opforState";
+import { buildPicture, canRegroup, type OpforGroup } from "@/lib/opforState";
 import { groupName, lookName } from "@/lib/opforText";
 import { ROUTE_MAX, type OpforEntry, type OrderKind, type TaskKind } from "@/lib/opforTypes";
 import { computeRadialLos, type RadialLosResult } from "@/lib/radialLos";
 import { resolveReplayMapKey, type ReplayData } from "@/lib/replay";
 import { useOpfor, type OpforStatus, type OrderInput } from "@/lib/useOpfor";
+import { useOpforMarkers } from "@/lib/useOpforMarkers";
 import { useOpforPrefs } from "@/lib/useOpforPrefs";
 
 // Opfor PL: a human commands the enemy AI through late, incomplete reports.
@@ -51,10 +54,14 @@ const REOPENED_MS = 30_000;
 export default function OpforView({ code, token }: { code: string; token: string | null }) {
   const { t, locale } = useT();
   const net = useOpfor(code, token);
-  const { log, marks, now, order: sendOrder, mark } = net;
+  const { marks, now, order: sendOrder, mark } = net;
   const ready = net.status === "ready";
+  // What was said on the radio. Messages with the admins are something else.
+  const log = useMemo(() => net.log.filter((e) => e.kind !== "msg"), [net.log]);
 
   const picture = useMemo(() => buildPicture(log, marks), [log, marks]);
+  /** What was said on the net: the list of positions is only for the map. */
+  const talk = useMemo(() => log.filter((e) => e.kind !== "posts"), [log]);
   const [picked, setPicked] = useState<Selection>(null);
   const [drafted, setDraft] = useState<Draft | null>(null);
   const [ruler, setRuler] = useState<RulerRender | null>(null);
@@ -68,6 +75,12 @@ export default function OpforView({ code, token }: { code: string; token: string
   const [sat, setSat] = useState(false);
   const [panel, setPanel] = useState<OpforPanel>(null);
   const [prefs, setPrefs] = useOpforPrefs();
+  const own = useOpforMarkers(code);
+  /** While its panel is open the marker tool owns the clicks on empty ground. */
+  const marking = panel === "markers";
+  /** A marker he clicks brings up the panel for as long as it is selected. */
+  const shownPanel = own.selected ? "markers" : panel;
+  const inbox = useOpforMessages(code, net.log, ready, shownPanel === "messages");
   /** Last line of the log when the selection changed. */
   const [sinceSeq, setSinceSeq] = useState(0);
   const [focus, setFocus] = useState<{ worldX: number; worldY: number; zoom: number; key: number } | null>(null);
@@ -159,6 +172,13 @@ export default function OpforView({ code, token }: { code: string; token: string
     [mapApi],
   );
 
+  /** Orders, squads and measurements take the map back from the marker tool. */
+  const { deselect: deselectMarker } = own;
+  const endMarking = useCallback(() => {
+    deselectMarker();
+    setPanel((p) => (p === "markers" ? null : p));
+  }, [deselectMarker]);
+
   const lastSeq = log[log.length - 1]?.seq ?? 0;
   const select = useCallback(
     (s: Selection) => {
@@ -166,8 +186,9 @@ export default function OpforView({ code, token }: { code: string; token: string
       setSinceSeq(lastSeq);
       setDraft(null);
       setError(null);
+      if (s) endMarking();
     },
-    [lastSeq],
+    [lastSeq, endMarking],
   );
 
   /** Where the newest report came from. */
@@ -223,16 +244,24 @@ export default function OpforView({ code, token }: { code: string; token: string
         void send({ gid: group.gid, kind });
         return;
       }
+      // Nothing to click on the map: he runs to whoever is closest.
+      if (kind === "regroup") {
+        if (!canRegroup(group)) return;
+        setDraft(null);
+        void send({ gid: group.gid, kind });
+        return;
+      }
       if (!canMove || kind === "roe" || (group.vehicle && kind !== "move")) return;
       setMeasuring(null);
       setRuler((r) => (r?.pending ? null : r));
+      endMarking();
       // The same button again puts it away, but never a route he has already clicked together.
       setDraft((d) => {
         if (d?.gid !== group.gid || d.kind !== kind) return newDraft(kind as TaskKind, group.gid);
         return d.pts.length > 0 ? d : null;
       });
     },
-    [group, canMove, picture.closed, send],
+    [group, canMove, picture.closed, send, endMarking],
   );
 
   /** Nothing goes out before this. When it fails he gets it back to try again. */
@@ -241,7 +270,9 @@ export default function OpforView({ code, token }: { code: string; token: string
     if (!order) return;
     setDraft(null);
     void send(order).then((ok) => {
-      if (!ok) setDraft((d) => d ?? draft);
+      if (ok) return;
+      endMarking();
+      setDraft((d) => d ?? draft);
     });
   };
 
@@ -250,7 +281,38 @@ export default function OpforView({ code, token }: { code: string; token: string
     setRuler(null);
     setMeasured(kind);
     setMeasuring((m) => (m === kind ? null : kind));
-  }, []);
+    endMarking();
+  }, [endMarking]);
+
+  function openPanel(next: OpforPanel) {
+    // The panel was only there for the marker he clicked: what it covered comes back.
+    if (next === null && own.selected && !marking) {
+      own.deselect();
+      return;
+    }
+    own.deselect();
+    setPanel(next);
+    if (next !== "markers") return;
+    setDraft(null);
+    setMeasuring(null);
+    setRuler((r) => (r?.pending ? null : r));
+  }
+
+  // A click or drag on a marker redraws it before the browser's own click
+  // comes, which then lands on the map. That one is not his.
+  const markerAtRef = useRef(0);
+  const onMarker = {
+    click: (id: string) => {
+      markerAtRef.current = Date.now();
+      own.select(id);
+    },
+    // As in the planner: with the tool open the marker he moved is selected, else a drag only moves it.
+    drag: (id: string, p: Point) => {
+      markerAtRef.current = Date.now();
+      own.move(id, p);
+      if (marking && own.selected?.id !== id) own.select(id);
+    },
+  };
 
   // Too heavy for every move of the mouse, so only once both clicks are made.
   useEffect(() => {
@@ -265,13 +327,16 @@ export default function OpforView({ code, token }: { code: string; token: string
   }, [measured, heights, ruler]);
 
   function onMapClick(p: Point) {
+    if (Date.now() - markerAtRef.current < 50) return;
     if (measuring) {
       const at: [number, number] = [p.worldX, p.worldY];
       setRuler((r) => (r?.pending ? { ...r, end: at, pending: false } : { start: at, end: null, pending: true }));
       return;
     }
     if (!draft) {
-      select(null);
+      if (own.selected) own.deselect();
+      else if (marking) own.place(p);
+      else select(null);
       return;
     }
     setDraft(click(draft, { x: p.worldX, z: p.worldY }));
@@ -285,6 +350,9 @@ export default function OpforView({ code, token }: { code: string; token: string
     if (draft) setDraft({ ...draft, cursor: { x: p.worldX, z: p.worldY } });
   }
 
+  /** One step back: the selected marker, then the tool. */
+  const leaveMarker = own.selected ? own.deselect : endMarking;
+
   // Right click = move there at once, as in every RTS. While he puts an order together it takes
   // back the last click, and with nothing left it does nothing: a click too many must not send a move.
   function onMapContext(p: Point) {
@@ -297,22 +365,46 @@ export default function OpforView({ code, token }: { code: string; token: string
       setRuler(null);
       return;
     }
+    // It leaves the marker tool first, as it does the ruler.
+    if (own.selected || marking) {
+      leaveMarker();
+      return;
+    }
     if (canMove) void send({ gid: group.gid, kind: "move", x: p.worldX, z: p.worldY });
   }
 
   // ---- keyboard ------------------------------------------------------------
 
+  // A hotkey while he drags or turns a marker would take the map away under it.
+  const draggingRef = useRef(false);
+  useEffect(() => {
+    const up = () => (draggingRef.current = false);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    return () => {
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+  }, []);
+
   const keysRef = useRef<(e: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     keysRef.current = (e) => {
       if (!ready || e.ctrlKey || e.metaKey || e.altKey) return;
-      if ((e.target as HTMLElement | null)?.closest?.("input, textarea, select")) return;
+      // The icon library lies over everything.
+      if (own.picking) {
+        if (e.code === "Escape") own.setPicking(false);
+        return;
+      }
+      if (draggingRef.current) return;
+      if ((e.target as HTMLElement | null)?.closest?.("input:not([type=range]), textarea, select")) return;
       // e.code, so the keys work on a Russian layout too.
       const keys: Record<string, () => void> = {
         KeyM: () => command("move"),
         KeyD: () => command("defend"),
         KeyS: () => command("sd"),
         KeyW: () => command("withdraw"),
+        KeyF: () => command("regroup"),
         KeyQ: () => command("sitrep"),
         KeyC: () => command("checkin"),
         KeyE: () => measure("line"),
@@ -320,12 +412,14 @@ export default function OpforView({ code, token }: { code: string; token: string
         Space: draft ? giveOrder : lastReport,
         Escape: () => {
           if (draft) setDraft(null);
+          else if (own.selected || marking) leaveMarker();
           else if (measuring || ruler) {
             setMeasuring(null);
             setRuler(null);
           } else select(null);
         },
       };
+      if (own.selected && !draft) keys.Delete = keys.Backspace = own.remove;
       if (draft) {
         keys.Backspace = () => setDraft(undo(draft));
         draftOptions(draft, !!group?.vehicle).forEach((o, i) => {
@@ -377,6 +471,10 @@ export default function OpforView({ code, token }: { code: string; token: string
       onClickCapture={(e) => {
         if (e.detail > 0) (document.activeElement as HTMLElement | null)?.closest?.("button")?.blur();
       }}
+      onPointerDownCapture={(e) => {
+        draggingRef.current =
+          e.button === 0 && !!(e.target as HTMLElement).closest?.(".leaflet-marker-draggable, .opfor-marker-tools");
+      }}
       // Off the map the order shows only what he clicked, without the part under the cursor.
       onPointerOver={(e) => {
         if (draft?.cursor && !(e.target as HTMLElement).closest?.(".leaflet-container")) setDraft({ ...draft, cursor: null });
@@ -392,7 +490,7 @@ export default function OpforView({ code, token }: { code: string; token: string
           rulerMode={measured}
           radial={radial && radial.of === ruler ? radial.mask : null}
           onHeightmapChange={setHeights}
-          cursorMode={draft || measuring ? "aggressive" : "off"}
+          cursorMode={draft || measuring ? "aggressive" : marking && !own.selected ? "container" : "off"}
           showCursorHint
           onApi={setMapApi}
           mapFocus={focus}
@@ -404,8 +502,8 @@ export default function OpforView({ code, token }: { code: string; token: string
           onLineClick={() => {}}
           satLayer={sat}
           layer={{
-            log,
-            inset: { left: panel ? 376 : 72, right: 368, top: 12, bottom: 130 },
+            log: talk,
+            inset: { left: shownPanel ? 376 : 72, right: 368, top: 12, bottom: 130 },
             picture,
             now,
             ago,
@@ -413,6 +511,18 @@ export default function OpforView({ code, token }: { code: string; token: string
             onSelect: select,
             draft,
             interactive: !draft && !measuring,
+            own: {
+              markers: own.markers,
+              selected: own.selected,
+              labelColor: own.labelColor,
+              onClick: onMarker.click,
+              onDrag: onMarker.drag,
+              onDuplicate: own.duplicate,
+              onDelete: own.remove,
+              onRotate: own.setRotation,
+            },
+            marking,
+            showPosts: prefs.posts,
           }}
         />
       ) : (
@@ -436,8 +546,8 @@ export default function OpforView({ code, token }: { code: string; token: string
       )}
 
       <OpforToolbar
-        panel={panel}
-        onPanel={setPanel}
+        panel={shownPanel}
+        onPanel={openPanel}
         measuring={measuring}
         onMeasure={measure}
         prefs={prefs}
@@ -452,6 +562,27 @@ export default function OpforView({ code, token }: { code: string; token: string
             selection={selection}
             onPick={showGroup}
             onClose={() => setPanel(null)}
+          />
+        }
+        unread={inbox.unread}
+        messages={
+          <OpforMessages
+            inbox={inbox}
+            game={net.game}
+            linkOk={net.linkOk}
+            closed={closed}
+            send={sendOrder}
+            onClose={() => setPanel(null)}
+          />
+        }
+        markers={
+          <OpforMarkerPanel
+            own={own}
+            onTab={(next) => {
+              // The marker he was editing is of another kind, so the panel is now about a new one.
+              if (own.pickTab(next)) setPanel("markers");
+            }}
+            onClose={() => openPanel(null)}
           />
         }
       />
@@ -474,7 +605,7 @@ export default function OpforView({ code, token }: { code: string; token: string
       )}
 
       <OpforLog
-        log={log}
+        log={talk}
         picture={picture}
         selected={group}
         sinceSeq={sinceSeq}
@@ -500,6 +631,20 @@ export default function OpforView({ code, token }: { code: string; token: string
       <div className="absolute z-[1500] left-4 right-[368px] bottom-4 flex flex-col items-center gap-2 pointer-events-none">
         {net.linkOk === false && !waiting && (
           <Notice icon="hot" ink={HOT_INK} title={t("opfor.link.lostTitle")} text={t("opfor.link.lostBody")} />
+        )}
+        {inbox.fresh && (
+          <button
+            type="button"
+            onClick={() => openPanel("messages")}
+            className={`pointer-events-auto max-w-[480px] text-left rounded-[14px] ${FOCUS}`}
+          >
+            <Notice
+              icon="messages"
+              ink="#f4db50"
+              title={t("opfor.msg.notice", { who: t("opfor.msg.gso") })}
+              text={<span className="line-clamp-2 break-words">{inbox.fresh.data.text}</span>}
+            />
+          </button>
         )}
         {measuring === "radial" && (
           <Notice
@@ -528,6 +673,7 @@ export default function OpforView({ code, token }: { code: string; token: string
         )}
         <OpforCommandBar
           group={group}
+          host={picture.byId.get(group?.joined ?? 0) ?? null}
           contact={contact}
           contactBy={contact ? (picture.byId.get(contact.gid) ?? null) : null}
           now={now}
@@ -636,7 +782,7 @@ function Spinner({ size }: { size: number }) {
 }
 
 /** Without an icon it shows that something is still going on. */
-function Notice({ icon, ink, title, text }: { icon: IconName | null; ink: string; title: string; text?: string }) {
+function Notice({ icon, ink, title, text }: { icon: IconName | null; ink: string; title: string; text?: ReactNode }) {
   return (
     <div
       role="status"

@@ -3,7 +3,7 @@ import groupNames from "@/lib/groupNames.json";
 import placeNames from "@/lib/placeNames.json";
 import vehicleNames from "@/lib/vehicleNames.json";
 import type { OpforData, OpforEntry } from "@/lib/opforTypes";
-import { orderName, orderPoints, type OpforGroup } from "@/lib/opforState";
+import { kit, orderName, orderPoints, type OpforGroup } from "@/lib/opforState";
 
 // Words the radio traffic. The game sends type, tone and values; the
 // sentences live here, so they exist in both languages and can be improved
@@ -64,12 +64,16 @@ function inSentence(name: string): string {
   return name.replace(/\p{L}+/gu, (w) => (w.length > 1 && w === w.toUpperCase() ? w : w.toLowerCase()));
 }
 
-/** "2 × Rifleman", one entry per role. */
-export const kitLines = (g: Pick<OpforGroup, "kit">, l: Locale) =>
-  g.kit.flatMap(({ role, n }) => {
-    const name = gameName(role, l);
-    return name ? [`${n} × ${name}`] : [];
-  });
+/** "2 × Rifleman", one entry per role: the men still standing, and those reported down. */
+export function kitLines(g: Pick<OpforGroup, "roles" | "fallen">, l: Locale) {
+  const words = (list: { role: string; n: number }[]) =>
+    list.flatMap(({ role, n }) => {
+      const name = gameName(role, l);
+      return name ? [`${n} × ${name}`] : [];
+    });
+  const { up, down } = kit(g);
+  return { up: words(up), down: words(down) };
+}
 
 const COMPANY: Record<Locale, string[]> = {
   en: ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"],
@@ -167,6 +171,7 @@ interface Args {
   kind: string; // ", machine gun team"
   ride: string; // ", in our BRDM-2"
   car: string; // "our BRDM-2"
+  other: string; // "Bravo 5'1", the squad that is no more
 }
 /** One list per tone: calm, tense, panicked. A missing tone uses the one before it. */
 type Lines = Record<string, Line[][]>;
@@ -256,6 +261,13 @@ const EN: Lines = {
     [(a) => `${a.pl}, this is ${a.me}, we've left ${a.car}. On foot at ${a.here}.`, (a) => `${a.me}, we're out of ${a.car}, on foot now, ${a.here}.`],
     [(a) => `${a.short}, we're out of ${a.car}! On foot at ${a.here}!`],
   ],
+  joined: [
+    [
+      (a) => `${a.pl}, this is ${a.me}. The last man of ${a.other} has joined us, we are ${a.left} now.`,
+      (a) => `${a.me}, we've picked up the last man of ${a.other}. We are ${a.left} now.`,
+    ],
+    [(a) => `${a.short}, the last man of ${a.other} is with us! We're ${a.left} now!`, (a) => `${a.short}, got the last man of ${a.other}! ${a.left} of us now!`],
+  ],
   mounted: [
     [(a) => `${a.pl}, this is ${a.me}, mounted up, we're in ${a.car}, ${a.here}.`, (a) => `${a.me}, everybody aboard ${a.car}, ${a.here}.`],
     [(a) => `${a.short}, in ${a.car}, ${a.here}!`],
@@ -344,6 +356,13 @@ const RU: Lines = {
     [(a) => `${a.pl}, я ${a.me}, оставили ${a.car}. Дальше пешком, мы в ${a.here}.`, (a) => `${a.me}, спешились, ${a.car} оставили. Мы в ${a.here}.`],
     [(a) => `${a.short}, оставили ${a.car}! Мы пешком, ${a.here}!`],
   ],
+  joined: [
+    [
+      (a) => `${a.pl}, я ${a.me}. К нам вышел последний из ${a.other}, теперь нас ${a.left}.`,
+      (a) => `${a.me}, подобрали последнего из ${a.other}. Теперь нас ${a.left}.`,
+    ],
+    [(a) => `${a.short}, последний из ${a.other} у нас! Нас теперь ${a.left}!`, (a) => `${a.short}, к нам прорвался последний из ${a.other}! Нас ${a.left}!`],
+  ],
   mounted: [
     [(a) => `${a.pl}, я ${a.me}, погрузились, мы${a.ride}, ${a.here}.`, (a) => `${a.me}, все на борту. Мы${a.ride}, ${a.here}.`],
     [(a) => `${a.short}, погрузились, мы${a.ride}, ${a.here}!`],
@@ -359,6 +378,7 @@ const ACK: Record<Locale, Record<string, string>> = {
     "defend.line": "moving to the defence line",
     sd: "going in",
     withdraw: "pulling back",
+    regroup: "making a run for the nearest squad",
     "roe.green": "free to engage",
     "roe.yellow": "returning fire only",
     "roe.red": "holding fire",
@@ -372,6 +392,7 @@ const ACK: Record<Locale, Record<string, string>> = {
     "defend.line": "выдвигаемся на рубеж обороны",
     sd: "идём на штурм",
     withdraw: "отходим",
+    regroup: "бегу к ближайшей группе",
     "roe.green": "огонь свободный",
     "roe.yellow": "огонь только в ответ",
     "roe.red": "огонь не открываем",
@@ -402,12 +423,14 @@ const REASON: Record<Locale, Record<string, string>> = {
     mounted: "we stay with the vehicle",
     broken: "we're done here",
     cannot: "can't do that",
+    notalone: "I'm not alone here any more",
   },
   ru: {
     pinned: "нас прижали огнём",
     mounted: "остаёмся с машиной",
     broken: "с нас хватит",
     cannot: "это невозможно",
+    notalone: "я здесь уже не один",
   },
 };
 
@@ -422,12 +445,13 @@ function ackName(order: OpforEntry): string {
   return name === "defend" && order.data.pts ? "defend.line" : name;
 }
 
-/** The sentence a leader says. `order` is what he answers, when he answers something. */
+/** The sentence a leader says. `order` is what he answers, when he answers something; `other` the squad in `who`. */
 export function wordReport(
   e: OpforEntry,
   g: Who,
   order: OpforEntry | undefined,
   l: Locale,
+  other?: Who,
 ): string {
   const d: OpforData = e.data;
   const kind =
@@ -487,6 +511,7 @@ export function wordReport(
     kind: !called ? "" : `, ${d.name!.startsWith("#") ? inSentence(called) : called}`,
     ride: d.veh !== 1 ? "" : ru ? ` на ${vehicleIn(d.vn, l) ?? "технике"}` : `, in our ${car ?? "vehicle"}`,
     car: ru ? (car ?? "машину") : `our ${car ?? "vehicle"}`,
+    other: other ? groupName(other, l) : ru ? "другой группы" : "another squad",
     leg: `${d.leg ?? "?"} ${ru ? "из" : "of"} ${route.length || "?"}`,
     watch: order?.data.dir === undefined ? "" : `, ${ru ? "смотрим на" : "watching"} ${lookName(order.data.dir, l)}`,
   };
@@ -512,6 +537,7 @@ export function wordOrder(e: OpforEntry, g: Who, l: Locale): string {
     defend: d.pts ? `defend the line ${pts.join(" to ")}${look}.` : `defend grid ${at}, radius ${d.r} m${look}.`,
     sd: `assault grid ${at}.`,
     withdraw: `break contact, withdraw to grid ${at}.`,
+    regroup: "get out of there, run to the nearest squad and join them.",
     "roe.green": "fire at will.",
     "roe.yellow": "return fire only.",
     "roe.red": "hold your fire.",
@@ -524,6 +550,7 @@ export function wordOrder(e: OpforEntry, g: Who, l: Locale): string {
     defend: d.pts ? `оборона по линии ${pts.join(" – ")}${look}.` : `оборона, квадрат ${at}, радиус ${d.r} м${look}.`,
     sd: `штурм, квадрат ${at}.`,
     withdraw: `выходите из боя, отход в квадрат ${at}.`,
+    regroup: "уходи оттуда, бегом к ближайшей группе, дальше ты с ними.",
     "roe.green": "огонь по готовности.",
     "roe.yellow": "огонь только в ответ.",
     "roe.red": "огонь не открывать.",

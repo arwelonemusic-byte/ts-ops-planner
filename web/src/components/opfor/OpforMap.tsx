@@ -8,6 +8,8 @@ import { useT } from "@/components/LanguageProvider";
 import { HOUSE_SVG, contactSymbol, cornerSvg, groupSymbol, troubleColor } from "@/components/opfor/icons";
 import { OpforBubbles, type Insets } from "@/components/opfor/OpforBubbles";
 import { OpforGarrisonArea } from "@/components/opfor/OpforGarrisonArea";
+import { OpforMarkerLayer, type OwnMarkerProps } from "@/components/opfor/OpforMarkerLayer";
+import { OpforPosts } from "@/components/opfor/OpforPosts";
 import type { Locale } from "@/lib/i18n";
 import { draftCenter, preview, type Draft, type Point } from "@/lib/opforDraft";
 import {
@@ -71,14 +73,16 @@ function symbol(src: string, size: number, opacity: number, extra = ""): string 
 function groupCard(g: OpforGroup, l: Locale, kitTitle: string, fixedText: string): string {
   const kind = gameName(g.name, l);
   const vehicle = vehicleName(g.vehicleName, l);
-  if (!kind && !vehicle && g.kit.length === 0 && !g.fixed) return "";
-  const lines = kitLines(g, l);
+  if (!kind && !vehicle && g.roles.length === 0 && !g.fixed) return "";
+  const { up, down } = kitLines(g, l);
   return (
     `<div class="opfor-card"><b>${esc(groupName(g, l))}</b>` +
     (kind ? `<div>${esc(kind)}</div>` : "") +
     (vehicle ? `<div>${esc(vehicle)}</div>` : "") +
     (g.fixed ? `<div>${esc(fixedText)}</div>` : "") +
-    (lines.length ? `<div class="opfor-card-kit"><i>${esc(kitTitle)}</i>${lines.map((s) => `<div>${esc(s)}</div>`).join("")}</div>` : "") +
+    (up.length + down.length
+      ? `<div class="opfor-card-kit"><i>${esc(kitTitle)}</i>${up.map((s) => `<div>${esc(s)}</div>`).join("")}${down.map((s) => `<div><del>${esc(s)}</del></div>`).join("")}</div>`
+      : "") +
     "</div>"
   );
 }
@@ -132,11 +136,17 @@ export interface OpforLayerProps {
   draft: Draft | null;
   /** false while the next click belongs to the map (placing an order, ruler). */
   interactive: boolean;
+  /** His own markers. */
+  own: OwnMarkerProps;
+  /** The next click places one: squads still take theirs, bubbles don't. */
+  marking: boolean;
   /** Room the panels take from the map, for the message bubbles. */
   inset: Insets;
+  /** Fortifications and static weapons on the map. */
+  showPosts: boolean;
 }
 
-function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft, interactive }: OpforLayerProps) {
+function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft, interactive, own, marking, showPosts }: OpforLayerProps) {
   const { t, locale } = useT();
   const { groups, contacts } = picture;
   // A fresh report needs no age on the map.
@@ -150,6 +160,8 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
   return (
     <>
       <OpforGarrisonArea groups={groups} />
+      <OpforMarkerLayer {...own} interactive={interactive} />
+      {showPosts && picture.posts.length > 0 && <OpforPosts posts={picture.posts} groups={groups} />}
       {shown.map((c) => (
         <Circle
           key={`err-${c.key}`}
@@ -209,7 +221,7 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
             position={ll(g.pos)}
             interactive={interactive}
             zIndexOffset={selected ? 1000 : 0}
-            icon={icon(groupHtml(g, selected, now, age(g.pos.at), locale, t("opfor.kit"), t("opfor.fixed")))}
+            icon={icon(groupHtml(g, selected, now, age(g.pos.at), locale, t(g.fallen ? "opfor.kit" : "opfor.kitFirst"), t("opfor.fixed")))}
             riseOnHover
             eventHandlers={{ click: () => onSelect({ type: "group", gid: g.gid }) }}
           />
@@ -220,7 +232,7 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
         log={log}
         picture={picture}
         inset={inset}
-        passive={!interactive}
+        passive={!interactive || marking}
         onOpen={(gid) => onSelect({ type: "group", gid })}
       />
     </>

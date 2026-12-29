@@ -8,15 +8,17 @@ export interface OpforPrefs {
   toolNames: boolean;
   /** Key letters on the order buttons */
   hotkeys: boolean;
+  /** Fortifications and static weapons on the map */
+  posts: boolean;
 }
 
 const STORAGE_KEY = "ts-opfor-prefs-v1";
-const DEFAULTS: OpforPrefs = { toolNames: false, hotkeys: false };
+const DEFAULTS: OpforPrefs = { toolNames: false, hotkeys: false, posts: true };
 
 function load(): OpforPrefs {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<OpforPrefs>;
-    return { toolNames: saved.toolNames === true, hotkeys: saved.hotkeys === true };
+    return { toolNames: saved.toolNames === true, hotkeys: saved.hotkeys === true, posts: saved.posts !== false };
   } catch {
     // On the server, or blocked or damaged storage.
     return DEFAULTS;
