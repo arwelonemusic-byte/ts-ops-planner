@@ -53,6 +53,7 @@ export const ICON = {
   arrived: "M6 21.5V3M6 4h13l-3.2 4.2L19 12.5H6",
   clear: "M4.5 12a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0-15 0M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M8.7 12.3l2.4 2.4 4.3-4.7",
   stuck: "M3 6.5h18v7H3zM9.7 6.5l-3.2 7M17.2 6.5l-3.2 7M6.5 13.5v7M17.5 13.5v7", // road block
+  ride: "M2.5 16V7h10.5v9M13 10h4.3l3.7 3.2V16M2.5 16h2.2M9.3 16h5.4M19.3 16H21M4.7 16.5a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0M14.7 16.5a2.3 2.3 0 1 0 4.6 0a2.3 2.3 0 1 0-4.6 0", // into a vehicle or out of it
   join: "M8.6 8.5h6.8A1.6 1.6 0 0 1 17 10.1v9.8a1.6 1.6 0 0 1-1.6 1.6H8.6A1.6 1.6 0 0 1 7 19.9v-9.8a1.6 1.6 0 0 1 1.6-1.6zM14.5 8.5v-6M10.3 12.5h3.4M10.3 16h3.4", // hand radio
   // tools
   groups: "M6.2 3.2 9.4 6.4 6.2 9.6 3 6.4zM6.2 14.4l3.2 3.2-3.2 3.2L3 17.6zM13 6.4h8M13 17.6h8",
@@ -191,11 +192,21 @@ const HOUSE = "M7 1.5 12.5 6.3H11V12H3V6.3H1.5z";
 export const HOUSE_SVG = `<svg width="14" height="14" viewBox="0 0 14 14" style="position:absolute;left:-7px;top:-8px" fill="#fff" stroke="#5c0f0f" stroke-width="1" aria-hidden="true"><path d="${HOUSE}"/></svg>`;
 
 const WALL = "M2 12V4.5h2.6v2h2v-2h2.800v2h2v-2H14V12z";
-/** The mark of a crew that mans a fortification: a wall in the corner, its own symbol stays readable. */
-export const WALL_SVG = `<svg width="18" height="18" viewBox="-1 -1 18 18" style="position:absolute;left:-23px;top:-21px" aria-hidden="true"><rect x="-.5" y="-.5" width="17" height="17" rx="4" fill="#202427" stroke="#fff" stroke-opacity=".5"/><path d="${WALL}" fill="#fff"/></svg>`;
+const wheel = (x: number) => `M${x - 1.6} 11a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0`;
+const TRUCK = `M1 4h8v6H1zM9.8 5.5h2.7L15 8v2H9.8z${wheel(4.4)}${wheel(11.6)}`;
+
+/** In the corner of the symbol, which stays readable: a wall = mans a fortification, a truck = in a vehicle. */
+const cornerMark = (g: Pick<OpforGroup, "fixed" | "vehicle">) => (g.fixed ? WALL : g.vehicle ? TRUCK : null);
+export function cornerSvg(g: Pick<OpforGroup, "fixed" | "vehicle">): string {
+  const mark = cornerMark(g);
+  return mark
+    ? `<svg width="18" height="18" viewBox="-1 -1 18 18" style="position:absolute;left:-23px;top:-21px" aria-hidden="true"><rect x="-.5" y="-.5" width="17" height="17" rx="4" fill="#202427" stroke="#fff" stroke-opacity=".5"/><path d="${mark}" fill="#fff"/></svg>`
+    : "";
+}
 
 export function GroupSymbol({ group, size, opacity = 1 }: { group: OpforGroup; size: number; opacity?: number }) {
   const { t, locale } = useT();
+  const mark = cornerMark(group);
   const name = gameName(group.name, locale) ?? t(`opfor.type.${group.garrison ? "gar" : group.type}`);
   return (
     <span
@@ -207,10 +218,10 @@ export function GroupSymbol({ group, size, opacity = 1 }: { group: OpforGroup; s
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={groupSymbol(group)} alt="" width={size} height={size} draggable={false} className="block" />
-      {group.fixed && (
+      {mark && (
         <svg width="14" height="14" viewBox="-1 -1 18 18" aria-hidden className="absolute" style={{ left: -3, top: -2 }}>
           <rect x="-.5" y="-.5" width="17" height="17" rx="4" fill="#202427" stroke="#fff" strokeOpacity=".5" />
-          <path d={WALL} fill="#fff" />
+          <path d={mark} fill="#fff" />
         </svg>
       )}
       {group.garrison && (

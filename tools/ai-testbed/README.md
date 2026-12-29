@@ -58,6 +58,7 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `removed` | Men of a squad on "return fire" are deleted, as by a Game Master: no script error, everybody else goes on | ROE, reports |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
 | `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders | finding and sorting groups |
+| `vehicles` | Crews and contacts have the name of their vehicle in the reports. A crew that gets out for good says so without being asked, and takes orders for a squad on foot from then on | reports, vehicles |
 | `flank`, `flankround` | The treeline of `watch` attacked from its open end, and the same attack on the game's own all-round defence, to compare with. Not in `all` | defend |
 | `guns` | The same as `defend`, but only the game itself may man the gun. PASS means Opfor PL's own code for it (`ManGuns`) is not needed. Not in `all` | a game update |
 
@@ -115,6 +116,7 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `kill gid leader`, `kill gid gunner`, `kill gid all` | Kills those men of a squad |
 | `remove gid n` | Deletes n men of a squad alive, as a Game Master does, the leader last |
 | `take gid x z` | Puts a squad down at another place, alive |
+| `bail gid`, `board gid` | A crew gets out for good, as when its vehicle is stuck, and gets in again |
 | `tripod gid` | A machine gun next to the squad, which knows it is theirs |
 | `noguns` | Opfor PL stops seating gunners, to see what the game does by itself |
 | `player x z`, `noplayer` | Opfor PL treats that place as if a player stood there (for `/opforpl off`), or no longer |

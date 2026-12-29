@@ -1,6 +1,7 @@
 import type { Locale } from "@/lib/i18n";
 import groupNames from "@/lib/groupNames.json";
 import placeNames from "@/lib/placeNames.json";
+import vehicleNames from "@/lib/vehicleNames.json";
 import type { OpforData, OpforEntry } from "@/lib/opforTypes";
 import { orderName, orderPoints, type OpforGroup } from "@/lib/opforState";
 
@@ -18,6 +19,45 @@ export function gameName(name: string | null | undefined, l: Locale): string | n
   if (!name.startsWith("#")) return name;
   return GROUP_NAMES[name.slice(1)]?.[l === "ru" ? 1 : 0] ?? null;
 }
+
+const VEHICLE_NAMES = vehicleNames as unknown as Record<string, [string, string]>;
+
+/**
+ * "BRDM-2 Reconnaissance Vehicle". Mods glue several keys and plain text
+ * together ("#TF-Vehicle-Gaz233114 - #TF-Vehicle-Color-Tan (#...-KORD)"); what
+ * has no text is left out. Null when nothing readable remains.
+ */
+export function vehicleName(name: string | null | undefined, l: Locale): string | null {
+  if (!name) return null;
+  const said = name
+    .replace(/#([\w-]+)/g, (_, key: string) => VEHICLE_NAMES[key]?.[l === "ru" ? 1 : 0] ?? "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/ [-–/] (?=\(|$)/g, " ")
+    .replace(/^[\s\-–/+]+|[\s\-–/+]+$/g, "");
+  return /[\p{L}\d]/u.test(said) ? said : null;
+}
+
+/** "BRDM-2", what a soldier would say and what fits on the map. */
+export function vehicleShort(name: string | null | undefined, l: Locale): string | null {
+  const full = vehicleName(name, l);
+  if (!full) return null;
+  // Without what is in brackets: "Tigr (PKP 1P29)" is no 1P29.
+  const bare = full.replace(/ \(.*$/, "");
+  const words = bare.split(" ").map((w) => w.replace(/^["'«(]+|[,"'″»)]+$/g, ""));
+  const i = words.findIndex((w) => /\d/.test(w) && !w.startsWith("."));
+  if (i < 0) return bare.length > 18 ? `${bare.slice(0, 17).trimEnd()}…` : bare;
+  // Some say little on their own: "Ural 4320", "GTK Boxer A2", "Marder 1A3".
+  if (!/\p{L}/u.test(words[i])) return words.slice(Math.max(0, i - 1), i + 1).join(" ");
+  return words[i].length <= 3 ? words.slice(0, i + 1).join(" ") : words[i];
+}
+
+/** The same after "in" / «на»: designations don't change in Russian, a word does («на Тигре»). */
+export const vehicleIn = (name: string | null | undefined, l: Locale) => vehicleShort(name, l)?.replace(/^Тигр$/, "Тигре") ?? null;
+
+/** Inside a Russian sentence: "разведывательная машина БРДМ-2", but "Урал-4320" and "Тигр". */
+const lowerFirst = (name: string) => name.replace(/^[А-ЯЁ](?=[а-яё]+ )(?!рал |игр )/, (c) => c.toLowerCase());
 
 /** The same inside a sentence: "machine gun team", but "platoon HQ". */
 function inSentence(name: string): string {
@@ -91,9 +131,11 @@ function menRu(n: number) {
 }
 export const men = (n: number, l: Locale) => (l === "ru" ? menRu(n) : menEn(n));
 
-/** What was seen: "infantry, fireteam". */
-export function contactName(type: string, count: number | null, l: Locale): string {
+/** What was seen: "infantry, fireteam", "BTR-70 Armored Personnel Carrier". */
+export function contactName(type: string, count: number | null, vehicle: string | null, l: Locale): string {
   const en = l !== "ru";
+  const known = type === "inf" ? null : vehicleName(vehicle, l);
+  if (known) return lowerFirst(known);
   if (type === "car") return en ? "a light vehicle" : "лёгкая машина";
   if (type === "apc") return en ? "an armoured vehicle" : "бронемашина";
   if (type === "tank") return en ? "a tank" : "танк";
@@ -123,12 +165,14 @@ interface Args {
   leg: string; // "2 of 4"
   watch: string; // ", watching north"
   kind: string; // ", machine gun team"
+  ride: string; // ", in our BRDM-2"
+  car: string; // "our BRDM-2"
 }
 /** One list per tone: calm, tense, panicked. A missing tone uses the one before it. */
 type Lines = Record<string, Line[][]>;
 
 const EN: Lines = {
-  join: [[(a) => `${a.pl}, this is ${a.me}${a.kind}, on the net. Position ${a.here}, ${a.n}.`]],
+  join: [[(a) => `${a.pl}, this is ${a.me}${a.kind}, on the net. Position ${a.here}, ${a.n}${a.ride}.`]],
   ack: [
     [(a) => `${a.pl}, this is ${a.me}, ${a.task}.`, (a) => `${a.me}, copy, ${a.task}.`],
     [(a) => `${a.short}, copy, ${a.task}.`, (a) => `${a.short}, roger. ${a.task}.`],
@@ -197,8 +241,8 @@ const EN: Lines = {
     [(a) => `${a.short}! Incoming artillery at ${a.here}!`],
   ],
   sitrep: [
-    [(a) => `${a.pl}, this is ${a.me}, at ${a.here}, ${a.task}. ${a.n}${a.mood}.`],
-    [(a) => `${a.short}, at ${a.here}, ${a.task}! ${a.n}${a.mood}!`],
+    [(a) => `${a.pl}, this is ${a.me}, at ${a.here}, ${a.task}. ${a.n}${a.ride}${a.mood}.`],
+    [(a) => `${a.short}, at ${a.here}, ${a.task}! ${a.n}${a.ride}${a.mood}!`],
   ],
   checkin: [
     [(a) => `${a.pl}, this is ${a.me}, read you loud and clear.`, (a) => `${a.me}, here. All quiet.`],
@@ -208,10 +252,18 @@ const EN: Lines = {
     [(a) => `${a.pl}, this is ${a.me}. Our leader is down, I'm taking over. ${a.n}.`],
     [(a) => `${a.short}, the leader's down! I've got it now! ${a.n}!`],
   ],
+  dismounted: [
+    [(a) => `${a.pl}, this is ${a.me}, we've left ${a.car}. On foot at ${a.here}.`, (a) => `${a.me}, we're out of ${a.car}, on foot now, ${a.here}.`],
+    [(a) => `${a.short}, we're out of ${a.car}! On foot at ${a.here}!`],
+  ],
+  mounted: [
+    [(a) => `${a.pl}, this is ${a.me}, mounted up, we're in ${a.car}, ${a.here}.`, (a) => `${a.me}, everybody aboard ${a.car}, ${a.here}.`],
+    [(a) => `${a.short}, in ${a.car}, ${a.here}!`],
+  ],
 };
 
 const RU: Lines = {
-  join: [[(a) => `${a.pl}, я ${a.me}${a.kind}, на связи. Нахожусь в ${a.here}, ${a.n}.`]],
+  join: [[(a) => `${a.pl}, я ${a.me}${a.kind}, на связи. Нахожусь в ${a.here}, ${a.n}${a.ride}.`]],
   ack: [
     [(a) => `${a.pl}, я ${a.me}, ${a.task}.`, (a) => `${a.me}, принял, ${a.task}.`],
     [(a) => `${a.short}, принял, ${a.task}.`, (a) => `${a.short}, понял. ${a.task}.`],
@@ -277,8 +329,8 @@ const RU: Lines = {
     [(a) => `${a.short}! Артиллерия по нам, ${a.here}!`],
   ],
   sitrep: [
-    [(a) => `${a.pl}, я ${a.me}, нахожусь в ${a.here}, ${a.task}. ${a.n}${a.mood}.`],
-    [(a) => `${a.short}, ${a.here}, ${a.task}! ${a.n}${a.mood}!`],
+    [(a) => `${a.pl}, я ${a.me}, нахожусь в ${a.here}, ${a.task}. ${a.n}${a.ride}${a.mood}.`],
+    [(a) => `${a.short}, ${a.here}, ${a.task}! ${a.n}${a.ride}${a.mood}!`],
   ],
   checkin: [
     [(a) => `${a.pl}, я ${a.me}, слышу вас хорошо.`, (a) => `${a.me}, на связи. Всё тихо.`],
@@ -287,6 +339,14 @@ const RU: Lines = {
   leader: [
     [(a) => `${a.pl}, я ${a.me}. Командир выбыл, принял командование. ${a.n}.`],
     [(a) => `${a.short}, командир выбыл! Теперь я за него! ${a.n}!`],
+  ],
+  dismounted: [
+    [(a) => `${a.pl}, я ${a.me}, оставили ${a.car}. Дальше пешком, мы в ${a.here}.`, (a) => `${a.me}, спешились, ${a.car} оставили. Мы в ${a.here}.`],
+    [(a) => `${a.short}, оставили ${a.car}! Мы пешком, ${a.here}!`],
+  ],
+  mounted: [
+    [(a) => `${a.pl}, я ${a.me}, погрузились, мы${a.ride}, ${a.here}.`, (a) => `${a.me}, все на борту. Мы${a.ride}, ${a.here}.`],
+    [(a) => `${a.short}, погрузились, мы${a.ride}, ${a.here}!`],
   ],
 };
 
@@ -375,7 +435,9 @@ export function wordReport(
       ? d.moved === 0 ? "defendingHere" : "defending"
       : e.kind === "leg" && order?.data.cycle
         ? d.lap ? "patrolLap" : "patrolStart"
-        : e.kind;
+        : e.kind === "ride"
+          ? d.veh === 1 ? "mounted" : "dismounted"
+          : e.kind;
   const table = (l === "ru" ? RU : EN)[kind];
   if (!table) return "";
   const tone = Math.min(d.tone ?? 0, table.length - 1);
@@ -400,13 +462,14 @@ export function wordReport(
   const ackKey = !order ? "" : order.kind === "roe" ? `roe.${order.data.roe}` : ackName(order);
   const n = d.n;
   const called = gameName(d.name, l);
+  const car = vehicleShort(d.vn, l);
   const args: Args = {
     me: groupName(g, l),
     short: g.garrison ? groupName(g, l) : `${g.p}'${g.s}`,
     pl: PL_NAME[l],
     at: target || here,
     here,
-    what: contactName(d.ct ?? "inf", d.cn ?? null, l),
+    what: contactName(d.ct ?? "inf", d.cn ?? null, d.cv ?? null, l),
     act:
       d.act === "hold"
         ? ru ? "огонь не открываем" : "holding fire"
@@ -422,6 +485,8 @@ export function wordReport(
     reason: REASON[l][d.reason ?? "cannot"] ?? REASON[l].cannot,
     n: n === undefined ? (ru ? "численность неизвестна" : "strength unknown") : men(n, l),
     kind: !called ? "" : `, ${d.name!.startsWith("#") ? inSentence(called) : called}`,
+    ride: d.veh !== 1 ? "" : ru ? ` на ${vehicleIn(d.vn, l) ?? "технике"}` : `, in our ${car ?? "vehicle"}`,
+    car: ru ? (car ?? "машину") : `our ${car ?? "vehicle"}`,
     leg: `${d.leg ?? "?"} ${ru ? "из" : "of"} ${route.length || "?"}`,
     watch: order?.data.dir === undefined ? "" : `, ${ru ? "смотрим на" : "watching"} ${lookName(order.data.dir, l)}`,
   };

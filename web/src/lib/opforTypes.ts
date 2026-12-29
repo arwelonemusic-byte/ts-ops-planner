@@ -43,6 +43,7 @@ export const REPORT_KINDS = [
   "sitrep", // answer to a SITREP request (re)
   "checkin", // answer to a check-in (re)
   "leader", // a new leader took over
+  "ride", // got out of their vehicle for good (veh 0), or into one (veh 1)
 ] as const;
 /**
  * Lines from the game itself, not from a soldier. `released`: the PL was
@@ -74,8 +75,10 @@ export interface OpforData {
   place?: string;
   /** join: 1 = mans a fortification. Reports like any group, but only answers questions. */
   fix?: number;
-  /** join / sitrep: travels in a vehicle */
+  /** Every report of a group (before 2026-12-29 only join and sitrep): 1 = in a vehicle */
   veh?: number;
+  /** That vehicle, a string key, several of them or plain text (vehicleName). In a "ride" with veh 0 the one they left. */
+  vn?: string;
   /** The leader's own reported position */
   px?: number;
   pz?: number;
@@ -86,6 +89,7 @@ export interface OpforData {
   /** contact */
   cid?: number;
   ct?: string; // inf | car | apc | tank
+  cv?: string; // what vehicle it is, written like vn
   cn?: number; // how many he thinks they are
   x?: number;
   z?: number;

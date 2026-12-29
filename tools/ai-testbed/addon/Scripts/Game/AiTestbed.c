@@ -97,6 +97,7 @@ class AiTestbed
 	protected bool m_bOpened;
 	protected int m_iDone;                                      // command lines carried out
 	protected ref array<SCR_AIGroup> m_aUs = {};
+	protected ref map<int, IEntity> m_mLeft = new map<int, IEntity>();    // vehicle a group was told to leave
 	protected ref map<IEntity, vector> m_mLastPos = new map<IEntity, vector>();
 
 	//--------------------------------------------------------------------------
@@ -195,6 +196,8 @@ class AiTestbed
 			case "remove":   RemoveMen(unit, w[2].ToInt()); break;
 			case "take":     TakeAway(unit, w[2].ToFloat(), w[3].ToFloat()); break;
 			case "tripod":   GiveTripod(unit); break;
+			case "bail":     GetOut(unit); break;
+			case "board":    GetIn(unit); break;
 			case "noguns":   TS_OpforOrders.s_bTestbedNoGuns = true; break;
 			case "exclude":  SetExcluded(unit, true); break;
 			case "wake":     Wake(unit); break;
@@ -381,6 +384,35 @@ class AiTestbed
 		SCR_CharacterDamageManagerComponent damage = SCR_CharacterDamageManagerComponent.Cast(man.FindComponent(SCR_CharacterDamageManagerComponent));
 		if (damage)
 			damage.Kill(Instigator.CreateInstigator(null));
+	}
+
+	//--------------------------------------------------------------------------
+	//! What the game does with a crew whose vehicle got stuck (SCR_AIProcessFailedMovementResult)
+	protected void GetOut(TS_OpforUnit unit)
+	{
+		if (!unit || !unit.m_Group)
+			return;
+
+		array<IEntity> men = {};
+		unit.GetFitMen(men);
+		IEntity vehicle = TS_OpforUnit.FindRide(men);
+		if (!vehicle)
+			return;
+
+		m_mLeft.Set(unit.m_iGid, vehicle);
+		SCR_AIGroupUtilityComponent utility = unit.m_Group.GetGroupUtilityComponent();
+		utility.AddAction(new SCR_AIGetOutActivity(utility, null, vehicle, priority: SCR_AIActionBase.PRIORITY_BEHAVIOR_GET_OUT_VEHICLE_HIGH_PRIORITY, priorityLevel: SCR_AIActionBase.PRIORITY_LEVEL_PLAYER));
+	}
+
+	//--------------------------------------------------------------------------
+	//! Back into the vehicle they were told to leave
+	protected void GetIn(TS_OpforUnit unit)
+	{
+		if (!unit || !unit.m_Group || !m_mLeft.Get(unit.m_iGid))
+			return;
+
+		SCR_AIGroupUtilityComponent utility = unit.m_Group.GetGroupUtilityComponent();
+		utility.AddAction(new SCR_AIGetInActivity(utility, null, m_mLeft.Get(unit.m_iGid), role: ECompartmentType.PILOT, priorityLevel: SCR_AIActionBase.PRIORITY_LEVEL_PLAYER));
 	}
 
 	//--------------------------------------------------------------------------

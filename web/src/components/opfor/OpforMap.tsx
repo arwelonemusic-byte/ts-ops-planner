@@ -5,7 +5,7 @@ import { Circle, CircleMarker, Marker, Polygon, Polyline } from "react-leaflet";
 import L, { type DivIcon } from "leaflet";
 import MapClient from "@/components/MapClient";
 import { useT } from "@/components/LanguageProvider";
-import { HOUSE_SVG, WALL_SVG, contactSymbol, groupSymbol, troubleColor } from "@/components/opfor/icons";
+import { HOUSE_SVG, contactSymbol, cornerSvg, groupSymbol, troubleColor } from "@/components/opfor/icons";
 import { OpforBubbles, type Insets } from "@/components/opfor/OpforBubbles";
 import type { Locale } from "@/lib/i18n";
 import { draftCenter, preview, type Draft, type Point } from "@/lib/opforDraft";
@@ -18,7 +18,7 @@ import {
   type OpforOrder,
   type OpforPicture,
 } from "@/lib/opforState";
-import { gameName, groupName, groupShort, kitLines } from "@/lib/opforText";
+import { gameName, groupName, groupShort, kitLines, vehicleName, vehicleShort } from "@/lib/opforText";
 import { DEFEND_ARC, type OpforEntry } from "@/lib/opforTypes";
 
 // The Opfor PL's map: the shared 2D map plus one layer drawn from reports.
@@ -69,11 +69,13 @@ function symbol(src: string, size: number, opacity: number, extra = ""): string 
  */
 function groupCard(g: OpforGroup, l: Locale, kitTitle: string, fixedText: string): string {
   const kind = gameName(g.name, l);
-  if (!kind && g.kit.length === 0 && !g.fixed) return "";
+  const vehicle = vehicleName(g.vehicleName, l);
+  if (!kind && !vehicle && g.kit.length === 0 && !g.fixed) return "";
   const lines = kitLines(g, l);
   return (
     `<div class="opfor-card"><b>${esc(groupName(g, l))}</b>` +
     (kind ? `<div>${esc(kind)}</div>` : "") +
+    (vehicle ? `<div>${esc(vehicle)}</div>` : "") +
     (g.fixed ? `<div>${esc(fixedText)}</div>` : "") +
     (lines.length ? `<div class="opfor-card-kit"><i>${esc(kitTitle)}</i>${lines.map((s) => `<div>${esc(s)}</div>`).join("")}</div>` : "") +
     "</div>"
@@ -94,7 +96,7 @@ function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l
     `<div class="opfor-group" style="position:absolute;width:0;height:0;cursor:pointer">${ring}` +
     symbol(groupSymbol(g), 36, o, g.lost ? "filter:grayscale(1);" : "") +
     (g.garrison ? `<div style="opacity:${o.toFixed(2)}">${HOUSE_SVG}</div>` : "") +
-    (g.fixed ? `<div style="opacity:${o.toFixed(2)}">${WALL_SVG}</div>` : "") +
+    `<div style="opacity:${o.toFixed(2)}">${cornerSvg(g)}</div>` +
     dot +
     label(groupShort(g, l), age, g.lost ? "rgba(255,255,255,.6)" : "#fff") +
     `<div style="position:absolute;left:-18px;top:-18px;width:36px;height:36px"></div>` +
@@ -103,16 +105,16 @@ function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l
   );
 }
 
-function contactHtml(c: OpforContact, selected: boolean, now: number, age: string): string {
+function contactHtml(c: OpforContact, selected: boolean, now: number, age: string, l: Locale): string {
   const o = fade(now - c.at, CONTACT_FADE_MS, 0.3);
   const ring = selected
     ? `<div style="position:absolute;left:-21px;top:-21px;width:42px;height:42px;border-radius:50%;border:2px solid ${YELLOW};box-shadow:0 0 0 1px rgba(0,0,0,.6)"></div>`
     : "";
-  const count = c.type === "inf" && c.count ? `~${c.count}` : "";
+  const what = c.type === "inf" ? (c.count ? `~${c.count}` : "") : (vehicleShort(c.vehicleName, l) ?? "");
   return (
     `<div style="position:absolute;width:0;height:0;cursor:pointer">${ring}` +
     symbol(contactSymbol(c.type), 32, o) +
-    label(count, age, "#bfe0ff").replace("top:19px", "top:14px") +
+    label(what, age, "#bfe0ff").replace("top:19px", "top:14px") +
     `<div style="position:absolute;left:-16px;top:-12px;width:32px;height:24px"></div></div>`
   );
 }
@@ -191,7 +193,7 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
           interactive={interactive}
           zIndexOffset={-500}
           icon={icon(
-            contactHtml(c, selection?.type === "contact" && selection.key === c.key, now, age(c.at)),
+            contactHtml(c, selection?.type === "contact" && selection.key === c.key, now, age(c.at), locale),
           )}
           eventHandlers={{ click: () => onSelect({ type: "contact", key: c.key }) }}
         />

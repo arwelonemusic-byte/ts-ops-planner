@@ -142,6 +142,10 @@ function cleanData(raw: unknown): OpforData {
   if (place) out.place = place;
   const name = text(o.name, 80);
   if (name) out.name = name;
+  for (const k of ["vn", "cv"]) {
+    const vehicle = text(o[k], 200);
+    if (vehicle) out[k] = vehicle;
+  }
   if (Array.isArray(o.kit)) {
     const kit = o.kit.slice(0, KIT_MAX).flatMap((v) => text(v, 60) ?? []);
     if (kit.length) out.kit = kit;

@@ -12,7 +12,8 @@
 // Commands while it runs: "kill 1'2" wipes a group silently, "attack 1'2"
 // sends players at it, "arty 1'2", "gm 1'2" (Game Master takes it away),
 // "truth" prints the real state, "invite" issues a new link, "drop" stops
-// and restarts polling, "away" plays a PL who was disconnected for over 5
+// and restarts polling, "ride 2'3" lets a group leave its vehicle or get in,
+// "car 1'2" makes it see a vehicle of the players, "away" plays a PL who was disconnected for over 5
 // minutes and came back (ROE reset, orders kept), "off" is /opforpl off.
 //
 // Credentials: PLANNER_USER / PLANNER_PASS from the environment, else from
@@ -103,7 +104,7 @@ const groups = [
   group([1, 3], 5480, 5600, 6, { type: "mg", called: "#AR-Group_NI_MGTeam", kit: [...role(2, "MachineGunner"), ...role(4, "AssistantMachineGunner")] }),
   group([2, 1], 4500, 7300, 9, { type: "sni", called: "Duo - Sharpshooters", kit: ["Marksman", "Marksman"] }),
   group([2, 2], 5050, 7350, 4, { type: "rec", called: "#AR-Group_ReconTeam", kit: role(4, "Scout") }),
-  group([2, 3], 4900, 6800, 7, { veh: true, called: "#AR-Group_NoSuchName", kit: role(7, "Rifleman") }),
+  group([2, 3], 4900, 6800, 7, { veh: true, type: "arm", vn: "#AR-Vehicle_BRDM2_Name", called: "#AR-Group_NoSuchName", kit: role(7, "Rifleman") }),
   group([3, 1], 6300, 6700, 6, { type: "med", called: "#AR-Group_MedicalSection", kit: role(6, "Medic") }),
   group([4, 1], 5250, 5900, 3, { type: "mg", fixed: true, task: "defend", called: "#AR-Group_NI_MGTeam", kit: [...role(1, "MachineGunner"), ...role(2, "AssistantMachineGunner")] }),
   group([4, 2], 5700, 6350, 2, { fixed: true, task: "defend", called: "#AR-Group_SentryTeam", kit: role(2, "Rifleman") }),
@@ -128,9 +129,11 @@ const t0 = Date.now();
 function send(kind, g, data = {}, re = null) {
   outbox.push({
     id: nextOutId++, kind, gid: g ? g.gid : 0, re, t: Date.now() - t0,
-    data: g ? { tone: tone(g), v: irnd(0, 99), ...data } : data,
+    data: g ? { tone: tone(g), v: irnd(0, 99), ...(g.garrison ? {} : ride(g)), ...data } : data,
   });
 }
+/** In every report, as in the mod. */
+const ride = (g) => (g.veh ? { veh: 1, vn: g.vn } : { veh: 0 });
 const here = (g) => ({ px: Math.round(g.x), pz: Math.round(g.z) });
 
 /** Waits like a leader would, and says nothing if nobody is left to say it. */
@@ -210,7 +213,7 @@ function onOrder(o) {
   if (o.kind === "checkin") return report(g, "checkin", () => ({}), o.seq);
   if (o.kind === "sitrep") {
     return report(g, "sitrep", () => ({
-      ...here(g), n: g.men, veh: g.veh ? 1 : 0, mood: shaken(g) ? 1 : 0,
+      ...here(g), n: g.men, mood: shaken(g) ? 1 : 0,
       task: inContact(g) ? "fight" : g.task,
     }), o.seq);
   }
@@ -366,7 +369,7 @@ newInvite();
 for (const g of groups) {
   send("join", g, {
     gk: g.garrison ? "garrison" : "group", c: g.c, ...(g.garrison ? {} : { p: g.p, s: g.s }),
-    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, veh: g.veh ? 1 : 0, ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
+    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
   });
 }
 setInterval(tick, 1500);
@@ -402,6 +405,13 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (cmd === "attack") {
     players[0].men = Math.max(players[0].men, 7);
     Object.assign(players[0], { target: g, sent: true, x: g.x + 300, z: g.z - 200 });
+  } else if (cmd === "ride") {
+    g.vn ??= "#TF-Vehicle-Gaz233114 - #TF-Vehicle-Color-Tan (#TF-Vehicle-Weapons-KORD)";
+    g.veh = !g.veh;
+    report(g, "ride", () => ({ ...here(g), vn: g.vn }));
+  } else if (cmd === "car") {
+    const [ct, cv] = [["car", "#AR-Vehicle_M1025_M2_Name"], ["apc", "#AR-Vehicle_LAV25_Name"], ["tank", "#WCS-Vehicle_M1A1_TUSK_Name"], ["apc", undefined]][g.cars = ((g.cars ?? -1) + 1) % 4];
+    report(g, "contact", () => ({ ...here(g), cid: ++g.cid, ct, cv, err: 30, x: Math.round(g.x + 250), z: Math.round(g.z + 60 * g.cars), act: "engage" }));
   } else if (cmd === "arty") {
     report(g, "arty", () => here(g));
     hit(g, 1);

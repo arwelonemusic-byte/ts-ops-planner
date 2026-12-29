@@ -7,7 +7,7 @@ import { taskText } from "@/components/opfor/OpforGroupList";
 import { FOCUS, Ghost, HOVER, HOVER_DARK, PLATE, Tip } from "@/components/opfor/ui";
 import { silentMinutes, takesOrders, troubleNow, type OpforContact, type OpforGroup } from "@/lib/opforState";
 import { SHAPES, setShape, type Draft } from "@/lib/opforDraft";
-import { contactName, gameName, groupName, kitLines, men } from "@/lib/opforText";
+import { contactName, gameName, groupName, kitLines, men, vehicleName } from "@/lib/opforText";
 import { ROES, type OrderKind, type Roe, type TaskKind } from "@/lib/opforTypes";
 
 const TASKS: { kind: TaskKind; key: string }[] = [
@@ -98,7 +98,7 @@ export function OpforCommandBar({
   const { t, locale } = useT();
 
   if (contact) {
-    const what = contactName(contact.type, contact.count, locale);
+    const what = contactName(contact.type, contact.count, contact.vehicleName, locale);
     const title = what[0].toUpperCase() + what.slice(1);
     // The name is a button, wherever the sentence of the language puts it.
     const [before, after] = t("opfor.contactBy", { who: "\n", ago: since(contact.at) }).split("\n");
@@ -147,7 +147,7 @@ export function OpforCommandBar({
   const kind = gameName(group.name, locale);
   const trouble = troubleNow(group, now);
   const silent = silentMinutes(group, now);
-  const task = taskText(group, t);
+  const task = taskText(group, t, locale);
   // What he is doing: a refused or impossible order is not it.
   const current: OrderKind | null =
     !group.order || group.order.state === "refused" || group.order.state === "failed" ? null : group.order.kind;
@@ -212,7 +212,7 @@ export function OpforCommandBar({
           <GroupSymbol group={group} size={30} opacity={group.lost || group.gone ? 0.4 : 1} />
           <span className={`ml-[2px] text-[15px] font-bold ${group.lost ? "line-through" : ""}`}>{name}</span>
           {kind && !group.gone && (
-            <span title={[kind, ...kitLines(group, locale)].join("\n")} className="min-w-[60px] shrink-[20] truncate font-medium">
+            <span title={[kind, ...kitLines(group, locale), vehicleName(group.vehicleName, locale)].filter(Boolean).join("\n")} className="min-w-[60px] shrink-[20] truncate font-medium">
               {kind}
             </span>
           )}

@@ -667,7 +667,69 @@ class Posts:
         return out
 
 
+class Vehicles:
+    name = "vehicles"
+    about = "leaders say what vehicle they are in and what vehicle they see, and report by themselves when they got out"
+    minutes = 6
+    zero = "crew told to get out"
+
+    def play(self, tb):
+        def riding():
+            last = {}
+            for r in tb.log.reports:
+                if "veh" in r["data"]:
+                    last[r["g"]] = r["data"]
+            return {g: d.get("vn", "") for g, d in last.items() if d["veh"]}
+
+        tb.wait_for("two groups in vehicles", lambda: len(riding()) >= 2, 120)
+        tb.data["riding"] = riding()
+        gid = next((g for g, name in riding().items() if "BRDM2" in name), None) or next(iter(riding()))
+        tb.data["gid"] = gid
+        # What an order gets for an answer says it, too
+        x, z = tb.place(gid)
+        seq = tb.order(gid, "move", x=x + 60, z=z)
+        tb.data["ack"] = tb.wait_answer(seq, ("ack", "refuse"), 60)["data"]
+        (foot,) = tb.nearest(men=4)
+        fx, fz = tb.place(foot)
+        tb.cmd("car", round(fx - 50), round(fz + 60))
+        tb.mark(self.zero)
+        tb.cmd("bail", gid)
+        tb.wait(80)
+        tb.data["said"] = [r["data"] for r in self._rides(tb, gid)]
+        x, z = tb.place(gid)
+        seq = tb.order(gid, "defend", x=x + 30, z=z, r=20)
+        tb.data["defend"] = tb.wait_answer(seq, ("ack", "arrived", "refuse"), 60)["kind"]
+        tb.mark("told to get in again")
+        tb.cmd("board", gid)
+        tb.wait(100)
+
+    def _rides(self, tb, gid=None, since=0):
+        return [r for r in tb.log.reports if r["kind"] == "ride" and (gid is None or r["g"] == gid) and r["t"] >= since]
+
+    def check(self, tb):
+        gid, t0 = tb.data["gid"], tb.marks[self.zero]
+        names = list(tb.data["riding"].values())
+        out = [("crews name their vehicle", all(names) and any("BRDM2" in n for n in names) and any("UAZ469" in n for n in names), str(names))]
+        ack = tb.data["ack"]
+        out.append(("so does the answer to an order", ack.get("veh") == 1 and bool(ack.get("vn")), f"veh {ack.get('veh')} {ack.get('vn')}"))
+        first = next(iter(self._rides(tb, gid, t0)), None)
+        after = first["t"] - t0 if first else 0
+        good = first is not None and first["data"]["veh"] == 0 and "BRDM2" in first["data"].get("vn", "") and 20 <= after <= 60
+        out.append(("they report by themselves that they got out", good, f"after {after:.0f} s, {first['data'].get('vn')}" if first else "no report"))
+        out.append(("and only once", len(tb.data["said"]) == 1, f"{len(tb.data['said'])} reports"))
+        out.append(("on foot they take a defend order", tb.data["defend"] in ("ack", "arrived"), tb.data["defend"]))
+        again = next(iter(self._rides(tb, gid, tb.marks["told to get in again"])), None)
+        out.append(("back in the vehicle they say that, too", (again["data"]["veh"] == 1 and "BRDM2" in again["data"].get("vn", "")) if again else None, str(again and again["data"])))
+        others = [r["g"] for r in self._rides(tb) if r["g"] != gid]
+        out.append(("nobody else reports a vehicle", not others, str(others)))
+        cars = [r["data"] for r in tb.log.reports if r["kind"] == "contact" and r["data"].get("ct") != "inf"]
+        out.append(("a vehicle they see has a name", all("M1025" in c.get("cv", "") for c in cars) if cars else None, str([c.get("cv") for c in cars][:2])))
+        walls = [r for r in tb.log.reports if "veh" in r["data"] and tb.data and r["data"].get("gk") == "garrison"]
+        out.append(("garrisons say nothing about vehicles", not walls, str(len(walls))))
+        return out
+
+
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Vehicles)
 }

@@ -48,8 +48,12 @@ export interface OpforGroup {
   s: number;
   place: string | null;
   vehicle: boolean;
+  /** Which one, as the game calls it. Null on foot, or when the game has no name for it. */
+  vehicleName: string | null;
   /** Decides the NATO symbol. */
   type: GroupType;
+  /** Its symbol in a vehicle, for a crew that gets in again. */
+  rideType: GroupType;
   /** What it is called, a game string key or plain text. */
   name: string | null;
   /** What his men were when he first reported, most frequent first. Losses don't change it: nobody says who fell. */
@@ -82,6 +86,8 @@ export interface OpforContact {
   key: string;
   gid: number;
   type: string;
+  /** What vehicle it is, as the game calls it. */
+  vehicleName: string | null;
   count: number | null;
   x: number;
   z: number;
@@ -223,7 +229,9 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
         s: d.s ?? e.gid,
         place: d.place ?? null,
         vehicle: d.veh === 1,
+        vehicleName: null,
         type: (d.gt as GroupType) ?? (d.veh === 1 ? "veh" : "inf"),
+        rideType: d.gt === "arm" ? "arm" : "veh",
         name: d.name ?? null,
         kit: countRoles(d.kit),
         men: d.n ?? null,
@@ -248,8 +256,11 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
     if (d.px !== undefined && d.pz !== undefined) who.pos = { x: d.px, z: d.pz, at: e.at };
     if (d.n !== undefined) who.men = d.n;
     if (d.veh !== undefined) {
-      who.vehicle = d.veh === 1;
-      if (who.type === "inf" || who.type === "veh") who.type = who.vehicle ? "veh" : "inf";
+      const riding = d.veh === 1;
+      if (who.type === "inf" && riding) who.type = who.rideType;
+      if (who.type === who.rideType && !riding) who.type = "inf";
+      who.vehicle = riding;
+      who.vehicleName = riding ? (d.vn ?? null) : null;
     }
     if (d.roe) {
       who.roe = d.roe as Roe;
@@ -276,6 +287,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
         key,
         gid: e.gid,
         type: d.ct ?? "inf",
+        vehicleName: d.cv ?? null,
         count: d.cn ?? null,
         x: d.x,
         z: d.z,

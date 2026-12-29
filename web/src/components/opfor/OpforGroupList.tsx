@@ -6,16 +6,21 @@ import { GroupSymbol, HOT_INK, Icon, ROE_COLOR } from "@/components/opfor/icons"
 import type { Selection } from "@/components/opfor/OpforMap";
 import { ToolPanel } from "@/components/opfor/OpforToolbar";
 import { FOCUS, HOVER } from "@/components/opfor/ui";
+import type { Locale } from "@/lib/i18n";
 import { orderName, orderPoints, silentMinutes, takesOrders, troubleNow, type OpforGroup, type OpforOrder, type OpforPicture } from "@/lib/opforState";
-import { gameName, groupName, men } from "@/lib/opforText";
+import { gameName, groupName, men, vehicleIn } from "@/lib/opforText";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
-/** "Move, under way" as far as the PL knows, "in a vehicle" first; null for a garrison, which has no orders. */
-export function taskText(g: OpforGroup, t: T): string | null {
+/** "Move, under way" as far as the PL knows, "in BRDM-2" first; null for a garrison, which has no orders. */
+export function taskText(g: OpforGroup, t: T, l: Locale): string | null {
   if (g.garrison) return null;
   if (g.fixed) return t("opfor.fixed");
-  if (g.vehicle) return g.order ? `${t("opfor.vehicle")} · ${orderText(g.order, t)}` : t("opfor.vehicle");
+  if (g.vehicle) {
+    const v = vehicleIn(g.vehicleName, l);
+    const ride = v ? t("opfor.vehicleNamed", { v }) : t("opfor.vehicle");
+    return g.order ? `${ride} · ${orderText(g.order, t)}` : ride;
+  }
   return g.order ? orderText(g.order, t) : t("opfor.noOrder");
 }
 
@@ -126,7 +131,7 @@ function Row({
   const off = g.lost || g.gone;
   const trouble = troubleNow(g, now);
   const silent = silentMinutes(g, now);
-  const facts = [g.men !== null ? men(g.men, locale) : null, taskText(g, t)].filter(Boolean).join(" · ");
+  const facts = [g.men !== null ? men(g.men, locale) : null, taskText(g, t, locale)].filter(Boolean).join(" · ");
   const roe = t(`opfor.roe.${g.roe}`);
   const kind = gameName(g.name, locale);
 
