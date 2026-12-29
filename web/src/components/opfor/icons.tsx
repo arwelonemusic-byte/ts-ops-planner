@@ -213,6 +213,13 @@ export function cornerSvg(g: Pick<OpforGroup, "fixed" | "vehicle">): string {
     : "";
 }
 
+/** In the other corner: the ROE they have confirmed, unless they fire at will. Same icons as in the group list. */
+export function roeSvg(roe: Roe): string {
+  return roe === "green"
+    ? ""
+    : `<svg width="18" height="18" viewBox="-1 -1 18 18" style="position:absolute;left:5px;top:-21px" aria-hidden="true"><rect x="-.5" y="-.5" width="17" height="17" rx="4" fill="#202427" stroke="#fff" stroke-opacity=".5"/><path d="${ICON[roe]}" transform="translate(1.4 1.4) scale(.55)" fill="none" stroke="${ROE_COLOR[roe]}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
 export function GroupSymbol({ group, size, opacity = 1 }: { group: OpforGroup; size: number; opacity?: number }) {
   const { t, locale } = useT();
   const mark = cornerMark(group);

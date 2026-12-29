@@ -48,6 +48,10 @@ export interface OpforGroup {
   p: number;
   s: number;
   place: string | null;
+  /** Garrison: on which side of the place, 1 = north, clockwise to 8. 0 = at the place itself. */
+  side: number;
+  /** Garrison: tells those with the same name apart, 0 = the only one. */
+  no: number;
   vehicle: boolean;
   /** Which one, as the game calls it. Null on foot, or when the game has no name for it. */
   vehicleName: string | null;
@@ -392,6 +396,8 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
         p: d.p ?? 1,
         s: d.s ?? e.gid,
         place: d.place ?? null,
+        side: d.side ?? 0,
+        no: d.no ?? 0,
         vehicle: d.veh === 1,
         vehicleName: null,
         type: (d.gt as GroupType) ?? (d.veh === 1 ? "veh" : "inf"),

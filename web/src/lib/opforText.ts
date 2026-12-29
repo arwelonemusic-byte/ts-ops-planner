@@ -80,7 +80,7 @@ const COMPANY: Record<Locale, string[]> = {
   ru: ["Альфа", "Браво", "Чарли", "Дельта", "Эхо", "Фокстрот"],
 };
 
-type Who = Pick<OpforGroup, "garrison" | "c" | "p" | "s" | "place" | "pos">;
+type Who = Pick<OpforGroup, "garrison" | "c" | "p" | "s" | "place" | "side" | "no" | "pos">;
 
 /** 4-digit reference as in game: metres / 10. */
 export function grid(x: number, z: number): string {
@@ -98,18 +98,34 @@ export function placeName(place: string | null, l: Locale): string | null {
   return name[0].toUpperCase() + name.slice(1);
 }
 
-/** "Bravo 1'2", "Provins garrison". */
+const SIDES: Record<Locale, string[]> = {
+  en: ["North", "North-East", "East", "South-East", "South", "South-West", "West", "North-West"],
+  ru: ["север", "северо-восток", "восток", "юго-восток", "юг", "юго-запад", "запад", "северо-запад"],
+};
+
+/** "Provins", "Provins North", "Provins North 2". Null when it isn't named after a place. */
+function garrisonPlace(g: Who, l: Locale): string | null {
+  const place = placeName(g.place, l);
+  if (!place) return null;
+  const side = SIDES[l][g.side - 1];
+  return place + (side ? (l === "ru" ? `, ${side}` : ` ${side}`) : "") + (g.no ? ` ${g.no}` : "");
+}
+
+/** "Bravo 1'2", "Provins garrison", "Garrison 3". */
 export function groupName(g: Who, l: Locale): string {
   if (g.garrison) {
-    const place = placeName(g.place, l) ?? (g.pos ? grid(g.pos.x, g.pos.z) : "?");
-    return l === "ru" ? `Гарнизон ${place}` : `${place} garrison`;
+    const word = l === "ru" ? "Гарнизон" : "Garrison";
+    const place = garrisonPlace(g, l);
+    if (!place && !g.place && g.no) return `${word} ${g.no}`;
+    const where = place ?? (g.pos ? grid(g.pos.x, g.pos.z) : "?");
+    return l === "ru" ? `${word} ${where}` : `${where} garrison`;
   }
   return `${COMPANY[l][(g.c - 1) % COMPANY[l].length]} ${g.p}'${g.s}`;
 }
 
 /** Map label: "1'2" is enough while everybody is in Bravo. */
 export function groupShort(g: Who, l: Locale): string {
-  if (g.garrison) return placeName(g.place, l) ?? "";
+  if (g.garrison) return garrisonPlace(g, l) ?? (!g.place && g.no ? groupName(g, l) : "");
   const num = `${g.p}'${g.s}`;
   return g.c === 2 ? num : `${COMPANY[l][(g.c - 1) % COMPANY[l].length][0]} ${num}`;
 }

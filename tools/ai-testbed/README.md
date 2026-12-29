@@ -58,6 +58,7 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `removed` | Men of a squad on "return fire" are deleted, as by a Game Master: no script error, everybody else goes on | ROE, reports |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
 | `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders. Garrisons say where their men are | finding and sorting groups |
+| `crews` | A team placed in a nest without a waypoint and a lone gunner on a tripod are fixed positions, a squad next to them and a patrol that starts there are free. Garrisons stay small and have names of their own | finding and sorting groups, garrisons |
 | `defences` | The list of fortifications and guns for the PL's map: everything of the enemy there once, with the right place and bearing, nothing of the players' side, and the same list after guns were lost and after a second `/opforpl` | finding fortifications, new props |
 | `vehicles` | Crews and contacts have the name of their vehicle in the reports. A crew that gets out for good says so without being asked, and takes orders for a squad on foot from then on | reports, vehicles |
 | `messages` | Messages between the PL and the admins arrive letter by letter in both directions, only admins get them, a later admin gets the history. Every player learns once that a PL is there. With made-up players, so the dialog and the hints are not seen | messages, the poll's JSON, who is told what |

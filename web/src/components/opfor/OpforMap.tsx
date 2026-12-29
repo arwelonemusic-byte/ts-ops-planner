@@ -5,7 +5,7 @@ import { Circle, CircleMarker, Marker, Polygon, Polyline } from "react-leaflet";
 import L, { type DivIcon } from "leaflet";
 import MapClient from "@/components/MapClient";
 import { useT } from "@/components/LanguageProvider";
-import { HOUSE_SVG, contactSymbol, cornerSvg, groupSymbol, troubleColor } from "@/components/opfor/icons";
+import { HOUSE_SVG, contactSymbol, cornerSvg, groupSymbol, roeSvg, troubleColor } from "@/components/opfor/icons";
 import { OpforBubbles, type Insets } from "@/components/opfor/OpforBubbles";
 import { OpforGarrisonArea } from "@/components/opfor/OpforGarrisonArea";
 import { OpforMarkerLayer, type OwnMarkerProps } from "@/components/opfor/OpforMarkerLayer";
@@ -17,6 +17,7 @@ import {
   activeStrike,
   fade,
   orderPoints,
+  takesOrders,
   troubleNow,
   type OpforContact,
   type OpforGroup,
@@ -97,13 +98,14 @@ function groupHtml(g: OpforGroup, selected: boolean, now: number, age: string, l
     ? `<div style="position:absolute;left:-21px;top:-21px;width:42px;height:42px;border-radius:50%;border:2px solid ${YELLOW};box-shadow:0 0 0 1px rgba(0,0,0,.6)"></div>`
     : "";
   const dot = color
-    ? `<div style="position:absolute;left:4px;top:-21px;width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:${color.bg};color:${color.ink};border:1.5px solid #202427;font:700 11px/13px var(--font-roboto),system-ui;text-align:center">!</div>`
+    ? `<div style="position:absolute;left:5px;top:3px;width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:${color.bg};color:${color.ink};border:1.5px solid #202427;font:700 11px/13px var(--font-roboto),system-ui;text-align:center">!</div>`
     : "";
   return (
     `<div class="opfor-group" style="position:absolute;width:0;height:0;cursor:pointer">${ring}` +
     symbol(groupSymbol(g), 36, o, g.lost ? "filter:grayscale(1);" : "") +
     (g.garrison ? `<div style="opacity:${o.toFixed(2)}">${HOUSE_SVG}</div>` : "") +
     `<div style="opacity:${o.toFixed(2)}">${cornerSvg(g)}</div>` +
+    (takesOrders(g) && !g.lost ? `<div style="opacity:${o.toFixed(2)}">${roeSvg(g.roe)}</div>` : "") +
     dot +
     label(groupShort(g, l), age, g.lost ? "rgba(255,255,255,.6)" : "#fff") +
     `<div style="position:absolute;left:-18px;top:-18px;width:36px;height:36px"></div>` +

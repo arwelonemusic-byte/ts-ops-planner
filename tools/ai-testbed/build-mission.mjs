@@ -25,6 +25,7 @@ const FIGARI = [5251, 5338];
 const LEVIE = [7464, 4739];
 const LARUNS = [7558, 5541];
 const WILD = [6286, 6050]; // far from any town
+const POST = [3700, 6700]; // far from everything else, for the crews placed by hand
 
 const plugin = (type, budget, extra = {}) => ({
   type: "TS_ScenarioFrameworkPlugin" + type,
@@ -58,6 +59,10 @@ const zones = [
   ]),
   zone(5, WILD, [plugin("AIPatrol", 1)], [
     { kind: "static", id: "c1", pos: near(WILD, 20, 0), role: "USSR/soviet-army/rifleman" },
+  ]),
+  // Starts next to the nest of `crews` and walks away
+  zone(6, POST, [], [
+    { kind: "foot-patrol", id: "d1", pos: near(POST, 5, 0), group: "USSR/USSR_Army/SentryTeam", waypoints: [near(POST, 60, 60), near(POST, 10, 90)] },
   ]),
 ];
 
@@ -107,6 +112,45 @@ const layer = Object.keys(files).find((f) => f.endsWith("/Props.layer"));
 files[layer] += `\nGenericEntity HandPlacedNest : "{9D720679B696FEE1}Prefabs/Compositions/Slotted/SlotFlatSmall/MachineGunNest_S_US_01_M2HB.et" {
  coords ${near(WILD, -16, 35).join(" ")}
  angles 0 -40 0
+}
+`;
+// The way mission makers do it in Workbench (Spray_and_Pray, 2026-12-29): a sentry team in a nest without
+// any waypoint, a lone gunner put on a tripod, a rifle squad that only stands near, and two lone soldiers 160 m apart. `crews` looks for them.
+const slot = (name, base, what, [x, , z], more = "", id = "") => `
+    GenericEntity ${name} : "${base === "AI" ? "{8D43830F02C3F114}Prefabs/Systems/ScenarioFramework/Components/SlotAI.et" : "{AA01691FDC4E9167}Prefabs/Systems/ScenarioFramework/Components/Slot.et"}" {
+     components {
+      ${base === "AI" ? 'SCR_ScenarioFrameworkSlotAI "{5A26B3E02AC77BA0}"' : 'SCR_ScenarioFrameworkSlotBase "{5A22E1D67E712EC8}"'} {${more}
+       m_sObjectToSpawn "${what}"${id}
+      }
+     }
+     coords ${x - POST[0]} ${+(y(x, z) - y(...POST)).toFixed(2)} ${z - POST[1]}
+    }`;
+const mount = `
+       m_aActivationActions {
+        SCR_ScenarioFrameworkActionAI "{6B50A1C2D3E4F611}" {
+         m_aAIActions {
+          SCR_ScenarioFrameworkAIActionMoveAIIntoVehicle "{6B50A1C2D3E4F612}" {
+           m_VehicleGetter SCR_ScenarioFrameworkGetEntityByName "{6B50A1C2D3E4F613}" {
+            m_sEntityName "CrewsGun"
+           }
+          }
+         }
+        }
+       }
+       m_aPlugins {
+        TS_ScenarioFrameworkPluginStayInVehicle "{6B50A1C2D3E4F614}" {
+        }
+       }`;
+const ao = Object.keys(files).find((f) => f.endsWith("/AO.layer"));
+files[ao] += `\nGenericEntity AreaCrews : "{C72F956E4AC6A6E7}Prefabs/Systems/ScenarioFramework/Components/Area.et" {
+ coords ${at(...POST).join(" ")}
+ {
+  GenericEntity LayerCrews : "{5F9FFF4BF027B3A3}Prefabs/Systems/ScenarioFramework/Components/Layer.et" {
+   coords 0 0 0
+   {${slot("SlotCrewsNest", "", "{7A40BF128BB47EFD}Prefabs/Compositions/Slotted/SlotFlatSmall/MachineGunNest_S_USSR_01.et", near(POST, 0, 0))}${slot("SlotCrewsGun", "", "{29F0CC704A582154}Prefabs/Weapons/Tripods/6T7/Tripod_6T7_NSV.et", near(POST, 60, 0), "", '\n       m_sID "CrewsGun"')}${slot("SlotAICrewsNest", "AI", "{CB58D90EA14430AD}Prefabs/Groups/OPFOR/Group_USSR_SentryTeam.et", near(POST, 0, -3))}${slot("SlotAICrewsGunner", "AI", "{DCB41B3746FDD1BE}Prefabs/Characters/Factions/OPFOR/USSR_Army/Character_USSR_Rifleman.et", near(POST, 60, -3), mount)}${slot("SlotAICrewsSquad", "AI", "{E552DABF3636C2AD}Prefabs/Groups/OPFOR/Group_USSR_RifleSquad.et", near(POST, 0, -18))}${[-300, -460].map((dz, i) => slot(`SlotAICrewsPost${i}`, "AI", "{DCB41B3746FDD1BE}Prefabs/Characters/Factions/OPFOR/USSR_Army/Character_USSR_Rifleman.et", near(POST, 0, dz))).join("")}
+   }
+  }
+ }
 }
 `;
 if (existsSync(target)) rmSync(target, { recursive: true });

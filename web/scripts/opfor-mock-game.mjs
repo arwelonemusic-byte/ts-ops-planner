@@ -103,15 +103,15 @@ function group(s, x, z, men, extra = {}) {
 }
 const role = (n, name) => Array(n).fill(`#AR-Role_${name}`);
 const SQUAD = [...role(1, "SquadLeader"), ...role(1, "AutomaticRifleman"), ...role(1, "AntiTank"), ...role(1, "AntiTankAssistant"), ...role(1, "SeniorRifleman"), ...role(1, "LightAT")];
-function garrison(place, name, x, z, men) {
-  return group([0, 0], x, z, men, { garrison: true, place, name, task: "hold" });
+function garrison(place, name, x, z, men, extra = {}) {
+  return group([0, 0], x, z, men, { garrison: true, place, name, task: "hold", ...extra });
 }
 /** Where its men are: pairs in houses around the square, a few further out. */
 function posts(g) {
   const out = [];
   for (let left = g.men, i = 0; left > 0; i++) {
     const n = Math.min(left, i % 3 === 0 ? 3 : 2);
-    const r = 30 + ((i * 47) % 130);
+    const r = 20 + ((i * 47) % 75);
     out.push(Math.round((g.x + Math.sin(i * 2.1) * r) / 20) * 20 + 10, Math.round((g.z + Math.cos(i * 2.1) * r) / 20) * 20 + 10, n);
     left -= n;
   }
@@ -129,6 +129,9 @@ const groups = [
   group([4, 2], 5700, 6350, 2, { fixed: true, task: "defend", called: "#AR-Group_SentryTeam", kit: role(2, "Rifleman") }),
   garrison("#AR-MapLocation_Provins", "provins", 5450, 6020, 11),
   garrison("#AR-MapLocation_Montignac", "montignac", 4760, 7080, 14),
+  garrison("#AR-MapLocation_Provins", "provins ne", 5640, 6190, 5, { side: 2 }),
+  garrison("#AR-MapLocation_Provins", "provins ne 2", 5790, 6290, 3, { side: 2, no: 2 }),
+  garrison(undefined, "garrison 1", 6050, 7050, 4, { no: 1 }),
 ];
 /** Player squads, unknown to the PL. */
 const players = [
@@ -519,7 +522,7 @@ newInvite();
 for (const g of groups) {
   send("join", g, {
     gk: g.garrison ? "garrison" : "group", c: g.c, ...(g.garrison ? {} : { p: g.p, s: g.s }),
-    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, ...(g.garrison ? { area: posts(g) } : {}), ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
+    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, side: g.side, no: g.no, ...(g.garrison ? { area: posts(g) } : {}), ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
   });
 }
 sendBattery();

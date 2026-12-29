@@ -630,7 +630,7 @@ class Posts:
         def fixed():
             return {r["g"]: r["data"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("fix")}
 
-        tb.wait_for("five crews", lambda: len(fixed()) >= 5, 180)
+        tb.wait_for("seven crews", lambda: len(fixed()) >= 7, 180)
         tb.wait(40)  # everybody else, too
         tb.log.update()
         tb.data["fixed"] = fixed()
@@ -656,7 +656,7 @@ class Posts:
         x, z, r = self.PLUGIN
         edge = [g for g, d in fixed.items() if abs(distance(d["px"], d["pz"], x, z) - r) <= 50]
         out.append(("both crews of the plugin recognised", len(edge) == 2, f"{len(edge)} of 2"))
-        out.append(("nobody else is taken for one", len(fixed) == 5, f"{len(fixed)} fixed, {len(tb.squads())} free on foot"))
+        out.append(("nobody else is taken for one", len(fixed) == 7, f"{len(fixed)} fixed, {len(tb.squads())} free on foot"))
         out.append(("the website takes no order for them", all("static" in str(s.get("error")) for s in tb.data["site"]), str(tb.data["site"][:1])))
         refused = [r["g"] for r in tb.log.reports if r["kind"] == "refuse" and r["re"] == 900000 + r["g"]]
         out.append(("the mod refuses one, too", sorted(refused) == sorted(fixed), f"{len(refused)} of {len(fixed)}"))
@@ -677,6 +677,57 @@ class Posts:
         return out
 
 
+class Crews:
+    name = "crews"
+    about = "a team placed in a nest without a waypoint and a lone gunner are fixed positions, squads that only stand or start there are free; garrisons are small and have names of their own"
+    minutes = 4
+    zero = "all have reported in"
+    NEST = (3700, 6700)  # build-mission.mjs
+    GUN = (3760, 6700)
+    LONE = ((3700, 6400), (3700, 6240))
+    RADIUS = 100  # garrisonRadius
+
+    def play(self, tb):
+        def joined(place):
+            return [r for r in tb.log.reports if r["kind"] == "join" and distance(r["data"].get("px", 0), r["data"].get("pz", 0), *place) <= 150]
+
+        tb.wait_for("four groups at the nest", lambda: len(joined(self.NEST)) >= 4, 180)
+        tb.wait(45)  # everybody else, too
+        tb.log.update()
+        tb.data["here"] = joined(self.NEST)
+        tb.mark(self.zero)
+
+    def check(self, tb):
+        here = [r["data"] for r in tb.data["here"]]
+        out = []
+        fixed = [d for d in here if d.get("fix")]
+        nest = [d for d in fixed if d["n"] == 2 and distance(d["px"], d["pz"], *self.NEST) <= 15]
+        gunner = [d for d in fixed if d["n"] == 1 and distance(d["px"], d["pz"], *self.GUN) <= 6]
+        out.append(("the team in the nest is a fixed position", len(nest) == 1, f"{len(nest)} of 1"))
+        out.append(("so is the lone gunner, with the symbol of a machine gun", [d.get("gt") for d in gunner] == ["mg"], str([d.get("gt") for d in gunner])))
+        free = sorted(d["n"] for d in here if d.get("gk") == "group" and not d.get("fix"))
+        out.append(("the squad next to it and the patrol are free", len(free) == 2 and free[0] == 2 and free[1] >= 5, f"men per free group: {free}"))
+        out.append(("nobody there is a garrison", not [d for d in here if d.get("gk") == "garrison"], f"{len(here)} groups"))
+
+        towns = [{**r["data"], "gid": r["g"]} for r in tb.log.reports if r["kind"] == "join" and r["data"].get("gk") == "garrison"]
+        names = [(d.get("place"), d.get("side", 0), d.get("no", 0)) for d in towns]
+        out.append(("every garrison has a name of its own", bool(names) and len(set(names)) == len(names), str(names)))
+        nameless = [d for d in towns if not d.get("place") and not d.get("no")]
+        out.append(("those without a place have a number", not nameless, f"{len(nameless)} without"))
+        # Without a waypoint they stroll about, 26 m seen
+        lone = [[d["gid"] for d in towns if distance(d["px"], d["pz"], *place) <= 60 and d["n"] == 1] for place in self.LONE]
+        out.append(("two soldiers 160 m apart are two garrisons", [len(x) for x in lone] == [1, 1], str(lone)))
+        spread = []
+        for d in towns:
+            cells = [d["area"][i : i + 3] for i in range(0, len(d["area"]), 3)]
+            men = sum(c[2] for c in cells)
+            x, z = (sum(c[k] * c[2] for c in cells) / men for k in (0, 1))
+            spread.append(max(distance(c[0], c[1], x, z) for c in cells))
+        # The report gives squares of 20 m: up to 14 m off for a man, and as much for the centre
+        out.append(("no garrison reaches further than it may", max(spread, default=999) <= self.RADIUS + 28, f"furthest {max(spread, default=0):.0f} m from the centre"))
+        return out
+
+
 class Defences:
     name = "defences"
     about = "the PL's map gets the fortifications and guns of his side once, nothing of the players', and nothing changes when a gun is lost"
@@ -688,6 +739,8 @@ class Defences:
         "checkpoint without a gun": (400, 7304, 4799, -1),
         "US nest with a Soviet crew": (112, 6136, 5990, 200),
         "nest placed by hand in Workbench": (112, 6270, 6085, 320),
+        "nest in a slot": (111, 3700, 6700, 0),
+        "NSV in a slot": (21, 3760, 6700, 0),
     }
     # Put next to a lone Soviet soldier at (6306, 6050)
     PLACED = {
@@ -1422,5 +1475,5 @@ class Artillery:
 
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Crews, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery)
 }

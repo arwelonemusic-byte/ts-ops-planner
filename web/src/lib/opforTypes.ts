@@ -88,6 +88,10 @@ export interface OpforData {
   s?: number;
   /** Place: a game string key ("#AR-MapLocation_Provins") or plain text */
   place?: string;
+  /** join of a garrison: on which side of the place, 1 = north, 2 = north-east... 8 = north-west. None = at the place. */
+  side?: number;
+  /** join of a garrison: from 2 on when others have the same name, from 1 on when there is no place near */
+  no?: number;
   /** join: 1 = mans a fortification. Reports like any group, but only answers questions. */
   fix?: number;
   /** Every report of a group (before 2026-12-29 only join and sitrep): 1 = in a vehicle */
