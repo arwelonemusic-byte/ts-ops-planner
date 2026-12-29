@@ -42,7 +42,7 @@ Don't re-propose what was declined here.
 
 ## State on 2026-12-28
 
-Everything of the first version is built. The website is deployed as `fa772aad43` (2026-12-28). A first playtest in Workbench with one player passed: `/opforpl`, link, reports, long orders, withdraw with smoke, ROE end to end, leader takeover. Fixed the same evening:
+Everything of the first version is built. The website is deployed as `c14bf935f7` (2026-12-29). A first playtest in Workbench with one player passed: `/opforpl`, link, reports, long orders, withdraw with smoke, ROE end to end, leader takeover. Fixed the same evening:
 
 1. Orders further than about 170 m were refused or cut short while the navmesh streams.
 2. Withdraw is a real sprint.
@@ -52,8 +52,8 @@ Everything of the first version is built. The website is deployed as `fa772aad43
 
 | Part | Committed | Live |
 |---|---|---|
-| Website | all but "Vehicles in reports" | yes, `fa772aad43` (2026-12-28), without it |
-| TS Ops Planner mod | all but "Vehicles in reports" (local git repo) | yes, 1.1.3 (2026-12-28), with the two fixes below, without it |
+| Website | all of it | yes, `c14bf935f7` (2026-12-29) |
+| TS Ops Planner mod | all of it (local git repo) | yes, 1.1.3 (2026-12-28), with the two fixes below. "Vehicles in reports" waits for the next upload |
 | TS Replay (session retry) | all of it (local git repo) | yes, 0.2.2 (2026-12-28) |
 | TS AI (fix 3, voice mute fix, vehicle relocate) | all of it (local git repo) | yes, 1.0.19 (2026-12-28) |
 | `tools/ai-testbed`, this file | all of it | - |
