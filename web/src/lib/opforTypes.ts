@@ -82,6 +82,8 @@ export interface OpforData {
   /** The leader's own reported position */
   px?: number;
   pz?: number;
+  /** join of a garrison: where its men are, flat [x, z, men, ...], one entry per 20 m square */
+  area?: number[];
   /** Men he says he has */
   n?: number;
   /** casualty: men he says he lost */

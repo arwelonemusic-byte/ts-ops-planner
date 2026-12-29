@@ -57,7 +57,7 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `nowhere` | From an island there is no way to the target: they report that they can't get there | movement, waypoints |
 | `removed` | Men of a squad on "return fire" are deleted, as by a Game Master: no script error, everybody else goes on | ROE, reports |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
-| `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders | finding and sorting groups |
+| `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders. Garrisons say where their men are | finding and sorting groups |
 | `vehicles` | Crews and contacts have the name of their vehicle in the reports. A crew that gets out for good says so without being asked, and takes orders for a squad on foot from then on | reports, vehicles |
 | `flank`, `flankround` | The treeline of `watch` attacked from its open end, and the same attack on the game's own all-round defence, to compare with. Not in `all` | defend |
 | `guns` | The same as `defend`, but only the game itself may man the gun. PASS means Opfor PL's own code for it (`ManGuns`) is not needed. Not in `all` | a game update |

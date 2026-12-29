@@ -76,6 +76,8 @@ const OUTBOX_MAX = 100;
 const COORD_MAX = 32768;
 /** Men of a group whose role is kept. */
 const KIT_MAX = 40;
+/** Squares of a garrison's area. */
+const AREA_MAX = 120;
 
 // ---------------------------------------------------------------------------
 // Input cleaning
@@ -128,7 +130,7 @@ function text(v: unknown, max: number): string | undefined {
 
 /** Keeps known fields only, so a mod mistake can't push the truth to the PL. */
 function cleanData(raw: unknown): OpforData {
-  const out: Record<string, number | string | string[]> = {};
+  const out: Record<string, number | string | string[] | number[]> = {};
   if (!raw || typeof raw !== "object") return {};
   const o = raw as Record<string, unknown>;
   for (const [k, [min, max]] of Object.entries(INT_FIELDS)) {
@@ -149,6 +151,16 @@ function cleanData(raw: unknown): OpforData {
   if (Array.isArray(o.kit)) {
     const kit = o.kit.slice(0, KIT_MAX).flatMap((v) => text(v, 60) ?? []);
     if (kit.length) out.kit = kit;
+  }
+  if (Array.isArray(o.area)) {
+    const area: number[] = [];
+    for (let i = 0; i + 2 < o.area.length && i < AREA_MAX * 3; i += 3) {
+      const x = int(o.area[i], 0, COORD_MAX);
+      const z = int(o.area[i + 1], 0, COORD_MAX);
+      const n = int(o.area[i + 2], 1, 500);
+      if (x !== undefined && z !== undefined && n !== undefined) area.push(x, z, n);
+    }
+    if (area.length) out.area = area;
   }
   return out as OpforData;
 }

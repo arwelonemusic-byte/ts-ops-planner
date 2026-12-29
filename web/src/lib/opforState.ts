@@ -61,6 +61,8 @@ export interface OpforGroup {
   men: number | null;
   menAtStart: number | null;
   pos: { x: number; z: number; at: number } | null;
+  /** Garrison: where its men were at the first report, [x, z, men, ...]. Losses don't change it. */
+  area: number[] | null;
   /** His first report. */
   joinedAt: number;
   /** Last time he was heard at all. */
@@ -237,6 +239,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
         men: d.n ?? null,
         menAtStart: d.n ?? null,
         pos: null,
+        area: d.gk === "garrison" ? (d.area ?? null) : null,
         joinedAt: e.at,
         heardAt: e.at,
         troubleAt: null,

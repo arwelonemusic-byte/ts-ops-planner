@@ -7,6 +7,7 @@ import MapClient from "@/components/MapClient";
 import { useT } from "@/components/LanguageProvider";
 import { HOUSE_SVG, contactSymbol, cornerSvg, groupSymbol, troubleColor } from "@/components/opfor/icons";
 import { OpforBubbles, type Insets } from "@/components/opfor/OpforBubbles";
+import { OpforGarrisonArea } from "@/components/opfor/OpforGarrisonArea";
 import type { Locale } from "@/lib/i18n";
 import { draftCenter, preview, type Draft, type Point } from "@/lib/opforDraft";
 import {
@@ -148,6 +149,7 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
 
   return (
     <>
+      <OpforGarrisonArea groups={groups} />
       {shown.map((c) => (
         <Circle
           key={`err-${c.key}`}

@@ -639,10 +639,13 @@ class Posts:
         tb.data["sitrep"] = [tb.order(g, "sitrep") for g in tb.data["fixed"]]
         for g in tb.data["fixed"]:
             tb.cmd("order", g, "move", 5486, 6087)
+        towns = [r["g"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("gk") == "garrison"][:2]
+        towns = [tb.order(g, "sitrep") for g in towns]
         free = tb.nearest(x=7464, z=4739, count=1)[0]
         x, z = tb.place(free)
         tb.data["free"] = tb.order(free, "move", x=x + 60, z=z)
         tb.wait(75)
+        tb.data["towns"] = [next((r["data"].get("task") for r in tb.answers(s)), None) for s in towns]
 
     def check(self, tb):
         fixed = tb.data["fixed"]
@@ -663,6 +666,13 @@ class Posts:
         out.append(("they stay", max(gone.values()) <= 45, f"furthest {max(gone.values()):.0f} m"))
         manned = {m["g"] for m in tb.men(since=tb.marks[self.zero]) if m.get("gun") and m["g"] in fixed}
         out.append(("some have a man on the gun (depends on what the plugin built)", bool(manned) or None, f"{len(manned)} of {len(fixed)}"))
+        # A garrison says where its men are, in squares of 20 m, for the red area on the map
+        towns = [r["data"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("gk") == "garrison"]
+        good = [d for d in towns if d.get("area") and sum(d["area"][2::3]) == d["n"] and all(v % 20 == 10 for i, v in enumerate(d["area"]) if i % 3 < 2)]
+        far = max((distance(d["area"][i], d["area"][i + 1], d["px"], d["pz"]) for d in good for i in range(0, len(d["area"]), 3)), default=0)
+        out.append(("every garrison says where all its men are", bool(towns) and len(good) == len(towns), f"{len(good)} of {len(towns)}, furthest {far:.0f} m from the speaker"))
+        others = [r["kind"] for r in tb.log.reports if r["data"].get("area") and r["data"].get("gk") != "garrison"]
+        out.append(("only in its first report", not others and None not in tb.data["towns"], f"{len(others)} others, SITREPs answered {tb.data['towns']}"))
         out.append(("a free group still takes orders", any(r["kind"] in ("ack", "arrived") for r in tb.answers(tb.data["free"])), str([r["kind"] for r in tb.answers(tb.data["free"])])))
         return out
 

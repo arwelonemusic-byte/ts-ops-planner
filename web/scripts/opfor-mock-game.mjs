@@ -98,6 +98,17 @@ const SQUAD = [...role(1, "SquadLeader"), ...role(1, "AutomaticRifleman"), ...ro
 function garrison(place, name, x, z, men) {
   return group([0, 0], x, z, men, { garrison: true, place, name, task: "hold" });
 }
+/** Where its men are: pairs in houses around the square, a few further out. */
+function posts(g) {
+  const out = [];
+  for (let left = g.men, i = 0; left > 0; i++) {
+    const n = Math.min(left, i % 3 === 0 ? 3 : 2);
+    const r = 30 + ((i * 47) % 130);
+    out.push(Math.round((g.x + Math.sin(i * 2.1) * r) / 20) * 20 + 10, Math.round((g.z + Math.cos(i * 2.1) * r) / 20) * 20 + 10, n);
+    left -= n;
+  }
+  return out;
+}
 const groups = [
   group([1, 1], 5150, 6250, 8, { called: "#AR-Group_Squad", kit: [...SQUAD, ...role(2, "Rifleman")] }),
   group([1, 2], 5900, 5950, 5, { called: "#AR-Group_PlatoonHQ", kit: [...role(1, "PlatoonLeader"), ...role(1, "PlatoonSergeant"), ...role(1, "RadioOperator"), ...role(1, "Medic"), ...role(1, "Sharpshooter")] }),
@@ -369,7 +380,7 @@ newInvite();
 for (const g of groups) {
   send("join", g, {
     gk: g.garrison ? "garrison" : "group", c: g.c, ...(g.garrison ? {} : { p: g.p, s: g.s }),
-    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
+    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, ...(g.garrison ? { area: posts(g) } : {}), ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
   });
 }
 setInterval(tick, 1500);
