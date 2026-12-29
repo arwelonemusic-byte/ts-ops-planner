@@ -190,6 +190,7 @@ interface Args {
   what: string; // contact
   act: string;
   from: string; // bearing
+  wrongFrom: string; // wrong bearing shouted before self-correction (broken)
   left: string;
   lost: string;
   task: string;
@@ -203,199 +204,487 @@ interface Args {
   car: string; // "our BRDM-2"
   other: string; // "Bravo 5'1", the squad that is no more
 }
-/** One list per tone: calm, tense, panicked. A missing tone uses the one before it. */
+/** One list per tone: strong (0), shaken (1), broken (2). A missing tone uses the one before it. */
 type Lines = Record<string, Line[][]>;
 
 const EN: Lines = {
-  join: [[(a) => `${a.pl}, this is ${a.me}${a.kind}, on the net. Position ${a.here}, ${a.n}${a.ride}.`]],
+  join: [
+    [(a) => `${a.pl}, this is ${a.me}${a.kind}, on the net. Position ${a.here}, ${a.n}${a.ride}.`],
+    [(a) => `${a.short}, on the net! At ${a.here}, ${a.n}${a.ride}.`],
+    [(a) => `${a.short}! We're on the net, ${a.here}, ${a.n}${a.ride} — it's bad out here!`],
+  ],
   ack: [
     [(a) => `${a.pl}, this is ${a.me}, ${a.task}.`, (a) => `${a.me}, copy, ${a.task}.`],
-    [(a) => `${a.short}, copy, ${a.task}.`, (a) => `${a.short}, roger. ${a.task}.`],
-    [(a) => `${a.short}! Copy, ${a.task}!`],
+    [
+      (a) => `${a.short}, copy, ${a.task}.`,
+      (a) => `${a.short}, roger. ${a.task}.`,
+      (a) => `${a.short}, got it — ${a.task}!`,
+    ],
+    [
+      (a) => `${a.short}! Copy, ${a.task}!`,
+      (a) => `${a.short}! Heard you — ${a.task}, doing what we can!`,
+      (a) => `${a.short}! Yeah, yeah, ${a.task}!`,
+    ],
   ],
   refuse: [
     [(a) => `${a.pl}, this is ${a.me}, negative, ${a.reason}.`],
-    [(a) => `${a.short}, negative! ${a.reason}!`],
+    [(a) => `${a.short}, negative! ${a.reason}!`, (a) => `${a.short}, can't do it — ${a.reason}!`],
+    [(a) => `${a.short}! No way — ${a.reason}!`, (a) => `${a.short}! Forget it, ${a.reason}!`],
   ],
   // DEFEND: he reports moving (ack), then this once inside the radius. Already
   // inside it when the order comes: no ack, only the second line.
   defending: [
-    [(a) => `${a.pl}, this is ${a.me}, reached ${a.at}, setting up defence${a.watch}.`, (a) => `${a.me}, we've reached ${a.at}. Setting up defence${a.watch}.`],
-    [(a) => `${a.short}, we're at ${a.at}, digging in${a.watch}!`],
+    [
+      (a) => `${a.pl}, this is ${a.me}, reached ${a.at}, setting up defence${a.watch}.`,
+      (a) => `${a.me}, we've reached ${a.at}. Setting up defence${a.watch}.`,
+    ],
+    [
+      (a) => `${a.short}, we're at ${a.at}, digging in${a.watch}!`,
+      (a) => `${a.short}, made it to ${a.at}, taking cover${a.watch}!`,
+    ],
+    [
+      (a) => `${a.short}! Made it to ${a.at}, getting our heads down${a.watch}!`,
+      (a) => `${a.short}! We're at ${a.at}, holding on as best we can${a.watch}!`,
+    ],
   ],
   defendingHere: [
-    [(a) => `${a.pl}, this is ${a.me}, in position at ${a.at}, setting up defence${a.watch}.`, (a) => `${a.me}, we're already at ${a.at}. Setting up defence${a.watch}.`],
-    [(a) => `${a.short}, already at ${a.at}, digging in${a.watch}!`],
+    [
+      (a) => `${a.pl}, this is ${a.me}, in position at ${a.at}, setting up defence${a.watch}.`,
+      (a) => `${a.me}, we're already at ${a.at}. Setting up defence${a.watch}.`,
+    ],
+    [
+      (a) => `${a.short}, already at ${a.at}, digging in${a.watch}!`,
+      (a) => `${a.short}, staying put at ${a.at}, holding${a.watch}!`,
+    ],
+    [
+      (a) => `${a.short}! Already at ${a.at}, we're not going anywhere${a.watch}!`,
+      (a) => `${a.short}! Digging in right here at ${a.at}, barely hanging on${a.watch}!`,
+    ],
   ],
   // On a route: a point on the way, the first point of a patrol, a whole round.
   leg: [
-    [(a) => `${a.pl}, this is ${a.me}, point ${a.leg} reached, ${a.at}. Moving on.`, (a) => `${a.me}, at point ${a.leg}, ${a.at}, moving on.`],
-    [(a) => `${a.short}, point ${a.leg}, ${a.at}, pushing on!`],
+    [
+      (a) => `${a.pl}, this is ${a.me}, point ${a.leg} reached, ${a.at}. Moving on.`,
+      (a) => `${a.me}, at point ${a.leg}, ${a.at}, moving on.`,
+    ],
+    [
+      (a) => `${a.short}, point ${a.leg}, ${a.at}, pushing on!`,
+      (a) => `${a.short}, past point ${a.leg} at ${a.at}, keeping moving!`,
+    ],
+    [
+      (a) => `${a.short}! Point ${a.leg}, around ${a.at}, still moving!`,
+      (a) => `${a.short}! Passed ${a.leg}, ${a.at} — pushing through!`,
+    ],
   ],
   skip: [
     [(a) => `${a.pl}, this is ${a.me}, can't get to point ${a.leg}, ${a.at}. Leaving it out, moving on.`],
     [(a) => `${a.short}, no way to point ${a.leg}, ${a.at}, moving on!`],
+    [
+      (a) => `${a.short}! Point ${a.leg} is cut off, skipping ${a.at}, moving on!`,
+      (a) => `${a.short}! Can't reach ${a.leg}, ${a.at} — going around!`,
+    ],
   ],
   patrolStart: [
-    [(a) => `${a.pl}, this is ${a.me}, at ${a.at}, starting our round.`, (a) => `${a.me}, reached the route at ${a.at}. Patrol under way.`],
+    [
+      (a) => `${a.pl}, this is ${a.me}, at ${a.at}, starting our round.`,
+      (a) => `${a.me}, reached the route at ${a.at}. Patrol under way.`,
+    ],
     [(a) => `${a.short}, at ${a.at}, starting the round!`],
+    [(a) => `${a.short}! At ${a.at}, starting the patrol — it's too quiet out here!`],
   ],
   patrolLap: [
-    [(a) => `${a.pl}, this is ${a.me}, round finished, back at ${a.at}. Going again.`, (a) => `${a.me}, completed a round, at ${a.at}. Continuing.`],
+    [
+      (a) => `${a.pl}, this is ${a.me}, round finished, back at ${a.at}. Going again.`,
+      (a) => `${a.me}, completed a round, at ${a.at}. Continuing.`,
+    ],
     [(a) => `${a.short}, round done, at ${a.at}, carrying on!`],
+    [(a) => `${a.short}! Back at ${a.at}, round done, going again!`],
   ],
   arrived: [
     [(a) => `${a.pl}, this is ${a.me}, reached ${a.at}.`, (a) => `${a.me}, in position at ${a.at}.`],
-    [(a) => `${a.short}, we're at ${a.at}.`],
+    [(a) => `${a.short}, we're at ${a.at}.`, (a) => `${a.short}, made it to ${a.at}!`],
+    [
+      (a) => `${a.short}! We made it to ${a.at}, catching our breath!`,
+      (a) => `${a.short}! At ${a.at}! Don't know how long we can stay here!`,
+    ],
   ],
   stuck: [
     [(a) => `${a.pl}, this is ${a.me}, can't get to ${a.at}. Stopped at ${a.here}.`],
-    [(a) => `${a.short}, no way through to ${a.at}!`],
+    [(a) => `${a.short}, no way through to ${a.at}! Stopped at ${a.here}!`],
+    [
+      (a) => `${a.short}! We're blocked, can't get to ${a.at}! Stuck at ${a.here}!`,
+      (a) => `${a.short}! No way to ${a.at}! We're pinned at ${a.here}!`,
+    ],
   ],
-  clear: [[(a) => `${a.pl}, this is ${a.me}, searched ${a.at}, nobody here.`]],
+  clear: [
+    [(a) => `${a.pl}, this is ${a.me}, searched ${a.at}, nobody here.`],
+    [(a) => `${a.short}, checked ${a.at}, nobody here — for now!`],
+    [(a) => `${a.short}! Nobody at ${a.at}, they're gone — or hiding!`],
+  ],
   contact: [
     [
       (a) => `${a.pl}, this is ${a.me}, enemy spotted, ${a.what}, grid ${a.at}. ${a.act}.`,
       (a) => `${a.me}, contact. ${a.what}, grid ${a.at}. ${a.act}.`,
     ],
-    [(a) => `${a.short}, contact! ${a.what}, around ${a.at}! ${a.act}!`],
-    [(a) => `${a.short}! They're all over us! ${a.what}, somewhere near ${a.at}!`],
+    [
+      (a) => `${a.short}, contact! ${a.what}, around ${a.at}! ${a.act}!`,
+      (a) => `${a.short}, enemy spotted — ${a.what}, near ${a.at}! ${a.act}!`,
+    ],
+    [
+      (a) => `${a.short}! They're all over us! ${a.what}, somewhere near ${a.at}!`,
+      (a) => `${a.short}! Contact!! ${a.what} — maybe more — around ${a.at}!`,
+      (a) => `${a.short}! Enemy near ${a.at}, looks like ${a.what}! ${a.act}!`,
+    ],
   ],
   casualty: [
-    [(a) => `${a.pl}, this is ${a.me}, ${a.lost} down, ${a.left} left.`],
-    [(a) => `${a.short}, taking casualties! ${a.lost} down, ${a.left} left!`],
-    [(a) => `${a.short}! We're losing people! ${a.left} left, maybe less!`],
+    [
+      (a) => `${a.pl}, this is ${a.me}, ${a.lost} down, ${a.left} left.`,
+      (a) => `${a.me}, we took casualties: ${a.lost} down, ${a.left} still up.`,
+    ],
+    [
+      (a) => `${a.short}, taking casualties! ${a.lost} down, ${a.left} left!`,
+      (a) => `${a.short}, man down! Lost ${a.lost}, ${a.left} still standing!`,
+    ],
+    [
+      (a) => `${a.short}! We're losing people! ${a.left} left, maybe less!`,
+      (a) => `${a.short}! Getting chewed up here! ${a.lost} down — I think ${a.left} left!`,
+      (a) => `${a.short}! Too many down! Maybe ${a.left} of us still fighting!`,
+    ],
   ],
   fire: [
-    [(a) => `${a.pl}, this is ${a.me}, taking fire${a.from}.`],
-    [(a) => `${a.short}, under fire${a.from}!`],
-    [(a) => `${a.short}! We're pinned${a.from}, can't move!`],
+    [(a) => `${a.pl}, this is ${a.me}, taking fire${a.from}.`, (a) => `${a.me}, taking small arms fire${a.from}.`],
+    [(a) => `${a.short}, under fire${a.from}!`, (a) => `${a.short}, taking heavy fire${a.from}!`],
+    [
+      (a) => `${a.short}! Taking fire${a.wrongFrom}!! Correction,${a.from}!!`,
+      (a) => `${a.short}! Contact${a.wrongFrom} — no, wait,${a.from}!!`,
+      (a) => `${a.short}! We're pinned${a.from}, can't move!`,
+    ],
+  ],
+  fireUnknown: [
+    [(a) => `${a.pl}, this is ${a.me}, taking fire, direction unknown.`],
+    [(a) => `${a.short}, under fire, can't spot the shooters!`],
+    [
+      (a) => `${a.short}! Taking fire from everywhere, can't tell where!!`,
+      (a) => `${a.short}! Shots from all sides, we're pinned!!`,
+    ],
   ],
   arty: [
     [(a) => `${a.pl}, this is ${a.me}, artillery landing on us at ${a.here}.`],
-    [(a) => `${a.short}! Incoming artillery at ${a.here}!`],
+    [(a) => `${a.short}! Incoming artillery at ${a.here}!`, (a) => `${a.short}! Shells dropping on ${a.here}!`],
+    [
+      (a) => `${a.short}! Artillery right on top of us at ${a.here}!!`,
+      (a) => `${a.short}! Shells everywhere at ${a.here}, we're getting pounded!!`,
+    ],
   ],
   sitrep: [
     [(a) => `${a.pl}, this is ${a.me}, at ${a.here}, ${a.task}. ${a.n}${a.ride}${a.mood}.`],
-    [(a) => `${a.short}, at ${a.here}, ${a.task}! ${a.n}${a.ride}${a.mood}!`],
+    [
+      (a) => `${a.short}, at ${a.here}, ${a.task}! ${a.n}${a.ride}${a.mood}!`,
+      (a) => `${a.short}, ${a.here}, ${a.task} — ${a.n}${a.ride}${a.mood}!`,
+    ],
+    [
+      (a) => `${a.short}! Somewhere around ${a.here}, ${a.task}! ${a.n}${a.ride}${a.mood}!`,
+      (a) => `${a.short}! At ${a.here}, ${a.task} — ${a.n}${a.ride}${a.mood}!`,
+    ],
+  ],
+  sitrepBusy: [
+    [
+      (a) => `${a.short}, in contact, stand by!`,
+      (a) => `${a.short}! Busy, we're in a fight — stand by!`,
+      (a) => `${a.short}! Can't talk right now, in contact — wait one!`,
+    ],
   ],
   checkin: [
     [(a) => `${a.pl}, this is ${a.me}, read you loud and clear.`, (a) => `${a.me}, here. All quiet.`],
-    [(a) => `${a.short}, still here!`],
+    [(a) => `${a.short}, still here!`, (a) => `${a.short}, reading you — hanging in!`],
+    [
+      (a) => `${a.short}! Still alive, barely!`,
+      (a) => `${a.short}! Can't talk, still here!`,
+      (a) => `${a.short}! Yeah, still on the net — it's chaos here!`,
+    ],
   ],
   leader: [
     [(a) => `${a.pl}, this is ${a.me}. Our leader is down, I'm taking over. ${a.n}.`],
-    [(a) => `${a.short}, the leader's down! I've got it now! ${a.n}!`],
+    [
+      (a) => `${a.short}, the leader's down! I've got it now! ${a.n}!`,
+      (a) => `${a.short}, leader's hit! I'm on the radio now, ${a.n}!`,
+    ],
+    [
+      (a) => `${a.short}! Leader's out! I got the radio — ${a.n} left, I think!`,
+      (a) => `${a.short}! Commander's down!! I'm taking over, ${a.n} — what do we do?!`,
+    ],
   ],
   dismounted: [
-    [(a) => `${a.pl}, this is ${a.me}, we've left ${a.car}. On foot at ${a.here}.`, (a) => `${a.me}, we're out of ${a.car}, on foot now, ${a.here}.`],
+    [
+      (a) => `${a.pl}, this is ${a.me}, we've left ${a.car}. On foot at ${a.here}.`,
+      (a) => `${a.me}, we're out of ${a.car}, on foot now, ${a.here}.`,
+    ],
     [(a) => `${a.short}, we're out of ${a.car}! On foot at ${a.here}!`],
+    [
+      (a) => `${a.short}! Ditched ${a.car}! We're on foot around ${a.here}!`,
+      (a) => `${a.short}! Bailed out of ${a.car}, on foot at ${a.here}!`,
+    ],
   ],
   joined: [
     [
       (a) => `${a.pl}, this is ${a.me}. The last man of ${a.other} has joined us, we are ${a.left} now.`,
       (a) => `${a.me}, we've picked up the last man of ${a.other}. We are ${a.left} now.`,
     ],
-    [(a) => `${a.short}, the last man of ${a.other} is with us! We're ${a.left} now!`, (a) => `${a.short}, got the last man of ${a.other}! ${a.left} of us now!`],
+    [
+      (a) => `${a.short}, the last man of ${a.other} is with us! We're ${a.left} now!`,
+      (a) => `${a.short}, got the last man of ${a.other}! ${a.left} of us now!`,
+    ],
+    [
+      (a) => `${a.short}! Last guy from ${a.other} ran into us! ${a.left} of us left now!`,
+      (a) => `${a.short}! Picked up a survivor from ${a.other} — ${a.left} of us!`,
+    ],
   ],
   mounted: [
-    [(a) => `${a.pl}, this is ${a.me}, mounted up, we're in ${a.car}, ${a.here}.`, (a) => `${a.me}, everybody aboard ${a.car}, ${a.here}.`],
+    [
+      (a) => `${a.pl}, this is ${a.me}, mounted up, we're in ${a.car}, ${a.here}.`,
+      (a) => `${a.me}, everybody aboard ${a.car}, ${a.here}.`,
+    ],
     [(a) => `${a.short}, in ${a.car}, ${a.here}!`],
+    [(a) => `${a.short}! Piled into ${a.car}, ${a.here}!`],
   ],
 };
 
 const RU: Lines = {
-  join: [[(a) => `${a.pl}, я ${a.me}${a.kind}, на связи. Нахожусь в ${a.here}, ${a.n}${a.ride}.`]],
+  join: [
+    [(a) => `${a.pl}, я ${a.me}${a.kind}, на связи. Нахожусь в ${a.here}, ${a.n}${a.ride}.`],
+    [(a) => `${a.short}, на связи! Мы в ${a.here}, ${a.n}${a.ride}.`],
+    [(a) => `${a.short}! На связи, ${a.here}, ${a.n}${a.ride} — у нас тут жарко!`],
+  ],
   ack: [
     [(a) => `${a.pl}, я ${a.me}, ${a.task}.`, (a) => `${a.me}, принял, ${a.task}.`],
-    [(a) => `${a.short}, принял, ${a.task}.`, (a) => `${a.short}, понял. ${a.task}.`],
-    [(a) => `${a.short}! Понял, ${a.task}!`],
+    [
+      (a) => `${a.short}, принял, ${a.task}.`,
+      (a) => `${a.short}, понял. ${a.task}.`,
+      (a) => `${a.short}, есть — ${a.task}!`,
+    ],
+    [
+      (a) => `${a.short}! Понял, ${a.task}!`,
+      (a) => `${a.short}! Слышу — ${a.task}, делаем что можем!`,
+      (a) => `${a.short}! Да-да, принял, ${a.task}!`,
+    ],
   ],
   refuse: [
     [(a) => `${a.pl}, я ${a.me}, не могу, ${a.reason}.`],
-    [(a) => `${a.short}, не можем! ${a.reason}!`],
+    [(a) => `${a.short}, не можем! ${a.reason}!`, (a) => `${a.short}, никак — ${a.reason}!`],
+    [(a) => `${a.short}! Не выйдет — ${a.reason}!`, (a) => `${a.short}! Невозможно, ${a.reason}!`],
   ],
   defending: [
-    [(a) => `${a.pl}, я ${a.me}, вышли в ${a.at}, занимаем оборону${a.watch}.`, (a) => `${a.me}, мы в ${a.at}. Занимаем оборону${a.watch}.`],
-    [(a) => `${a.short}, дошли до ${a.at}, закрепляемся${a.watch}!`],
+    [
+      (a) => `${a.pl}, я ${a.me}, вышли в ${a.at}, занимаем оборону${a.watch}.`,
+      (a) => `${a.me}, мы в ${a.at}. Занимаем оборону${a.watch}.`,
+    ],
+    [
+      (a) => `${a.short}, дошли до ${a.at}, закрепляемся${a.watch}!`,
+      (a) => `${a.short}, добрались до ${a.at}, занимаем укрытия${a.watch}!`,
+    ],
+    [
+      (a) => `${a.short}! Добрались до ${a.at}, вжимаемся в землю${a.watch}!`,
+      (a) => `${a.short}! Мы в ${a.at}, держимся как можем${a.watch}!`,
+    ],
   ],
   defendingHere: [
-    [(a) => `${a.pl}, я ${a.me}, мы на месте, ${a.at}, занимаем оборону${a.watch}.`, (a) => `${a.me}, уже в ${a.at}. Занимаем оборону${a.watch}.`],
-    [(a) => `${a.short}, уже в ${a.at}, закрепляемся${a.watch}!`],
+    [
+      (a) => `${a.pl}, я ${a.me}, мы на месте, ${a.at}, занимаем оборону${a.watch}.`,
+      (a) => `${a.me}, уже в ${a.at}. Занимаем оборону${a.watch}.`,
+    ],
+    [
+      (a) => `${a.short}, уже в ${a.at}, закрепляемся${a.watch}!`,
+      (a) => `${a.short}, остаёмся в ${a.at}, держим${a.watch}!`,
+    ],
+    [
+      (a) => `${a.short}! Уже в ${a.at}, никуда не уходим${a.watch}!`,
+      (a) => `${a.short}! Окапываемся тут, в ${a.at}, еле держимся${a.watch}!`,
+    ],
   ],
   leg: [
-    [(a) => `${a.pl}, я ${a.me}, прошли точку ${a.leg}, ${a.at}. Идём дальше.`, (a) => `${a.me}, точка ${a.leg}, ${a.at}, продолжаем движение.`],
-    [(a) => `${a.short}, точка ${a.leg}, ${a.at}, идём дальше!`],
+    [
+      (a) => `${a.pl}, я ${a.me}, прошли точку ${a.leg}, ${a.at}. Идём дальше.`,
+      (a) => `${a.me}, точка ${a.leg}, ${a.at}, продолжаем движение.`,
+    ],
+    [
+      (a) => `${a.short}, точка ${a.leg}, ${a.at}, идём дальше!`,
+      (a) => `${a.short}, прошли ${a.leg} в ${a.at}, не останавливаемся!`,
+    ],
+    [
+      (a) => `${a.short}! Точка ${a.leg}, район ${a.at}, двигаемся дальше!`,
+      (a) => `${a.short}! Проскочили ${a.leg}, ${a.at} — идём!`,
+    ],
   ],
   skip: [
     [(a) => `${a.pl}, я ${a.me}, к точке ${a.leg}, ${a.at}, не пройти. Пропускаем её, идём дальше.`],
     [(a) => `${a.short}, к точке ${a.leg}, ${a.at}, не пройти, идём дальше!`],
+    [
+      (a) => `${a.short}! К ${a.leg} не подойти, пропускаем ${a.at}, идём дальше!`,
+      (a) => `${a.short}! Точка ${a.leg} закрыта, ${a.at} — обходим!`,
+    ],
   ],
   patrolStart: [
-    [(a) => `${a.pl}, я ${a.me}, вышли на маршрут, ${a.at}, начинаем обход.`, (a) => `${a.me}, мы в ${a.at}. Начинаем обход.`],
+    [
+      (a) => `${a.pl}, я ${a.me}, вышли на маршрут, ${a.at}, начинаем обход.`,
+      (a) => `${a.me}, мы в ${a.at}. Начинаем обход.`,
+    ],
     [(a) => `${a.short}, в ${a.at}, начинаем обход!`],
+    [(a) => `${a.short}! В ${a.at}, начинаем обход — неспокойно тут!`],
   ],
   patrolLap: [
-    [(a) => `${a.pl}, я ${a.me}, обход закончили, снова в ${a.at}. Идём на следующий круг.`, (a) => `${a.me}, круг пройден, мы в ${a.at}. Продолжаем.`],
+    [
+      (a) => `${a.pl}, я ${a.me}, обход закончили, снова в ${a.at}. Идём на следующий круг.`,
+      (a) => `${a.me}, круг пройден, мы в ${a.at}. Продолжаем.`,
+    ],
     [(a) => `${a.short}, круг пройден, ${a.at}, продолжаем!`],
+    [(a) => `${a.short}! Снова в ${a.at}, круг прошли, идём дальше!`],
   ],
   arrived: [
     [(a) => `${a.pl}, я ${a.me}, вышли в ${a.at}.`, (a) => `${a.me}, на месте, ${a.at}.`],
-    [(a) => `${a.short}, мы в ${a.at}.`],
+    [(a) => `${a.short}, мы в ${a.at}.`, (a) => `${a.short}, дошли до ${a.at}!`],
+    [
+      (a) => `${a.short}! Добрались до ${a.at}, переводим дух!`,
+      (a) => `${a.short}! Мы в ${a.at}! Не знаю, долго ли продержимся!`,
+    ],
   ],
   stuck: [
     [(a) => `${a.pl}, я ${a.me}, к ${a.at} не пройти. Встали в ${a.here}.`],
-    [(a) => `${a.short}, к ${a.at} не пробиться!`],
+    [(a) => `${a.short}, к ${a.at} не пробиться! Встали в ${a.here}!`],
+    [
+      (a) => `${a.short}! Перекрыто, к ${a.at} не пройти! Застряли в ${a.here}!`,
+      (a) => `${a.short}! Нет пути к ${a.at}! Нас зажали в ${a.here}!`,
+    ],
   ],
-  clear: [[(a) => `${a.pl}, я ${a.me}, осмотрели ${a.at}, никого.`]],
+  clear: [
+    [(a) => `${a.pl}, я ${a.me}, осмотрели ${a.at}, никого.`],
+    [(a) => `${a.short}, проверили ${a.at}, никого — пока тихо!`],
+    [(a) => `${a.short}! В ${a.at} пусто, ушли — или затаились!`],
+  ],
   contact: [
     [
       (a) => `${a.pl}, я ${a.me}, вижу противника: ${a.what}, квадрат ${a.at}. ${a.act}.`,
       (a) => `${a.me}, контакт. ${a.what}, квадрат ${a.at}. ${a.act}.`,
     ],
-    [(a) => `${a.short}, контакт! ${a.what}, район ${a.at}! ${a.act}!`],
-    [(a) => `${a.short}! Они повсюду! ${a.what}, где-то у ${a.at}!`],
+    [
+      (a) => `${a.short}, контакт! ${a.what}, район ${a.at}! ${a.act}!`,
+      (a) => `${a.short}, противник — ${a.what}, возле ${a.at}! ${a.act}!`,
+    ],
+    [
+      (a) => `${a.short}! Они повсюду! ${a.what}, где-то у ${a.at}!`,
+      (a) => `${a.short}! Контакт!! ${a.what} — может, больше — район ${a.at}!`,
+      (a) => `${a.short}! Противник у ${a.at}, похоже, ${a.what}! ${a.act}!`,
+    ],
   ],
   casualty: [
-    [(a) => `${a.pl}, я ${a.me}, потери: ${a.lost}. В строю ${a.left}.`],
-    [(a) => `${a.short}, несём потери! Минус ${a.lost}, осталось ${a.left}!`],
-    [(a) => `${a.short}! Теряем людей! Осталось ${a.left}, может, меньше!`],
+    [
+      (a) => `${a.pl}, я ${a.me}, потери: ${a.lost}. В строю ${a.left}.`,
+      (a) => `${a.me}, несём потери: выбыло ${a.lost}, в строю ${a.left}.`,
+    ],
+    [
+      (a) => `${a.short}, несём потери! Минус ${a.lost}, осталось ${a.left}!`,
+      (a) => `${a.short}, людей выбивает! Минус ${a.lost}, нас ${a.left}!`,
+    ],
+    [
+      (a) => `${a.short}! Теряем людей! Осталось ${a.left}, может, меньше!`,
+      (a) => `${a.short}! Нас тут крошат! Минус ${a.lost} — вроде ${a.left} осталось!`,
+      (a) => `${a.short}! Слишком много выбыло! Человек ${a.left} ещё держится!`,
+    ],
   ],
   fire: [
-    [(a) => `${a.pl}, я ${a.me}, по нам ведут огонь${a.from}.`],
-    [(a) => `${a.short}, под огнём${a.from}!`],
-    [(a) => `${a.short}! Нас прижали${a.from}, головы не поднять!`],
+    [(a) => `${a.pl}, я ${a.me}, по нам ведут огонь${a.from}.`, (a) => `${a.me}, обстреливают${a.from}.`],
+    [(a) => `${a.short}, под огнём${a.from}!`, (a) => `${a.short}, по нам плотный огонь${a.from}!`],
+    [
+      (a) => `${a.short}! Бьют${a.wrongFrom}!! Отставить,${a.from}!!`,
+      (a) => `${a.short}! Огонь${a.wrongFrom} — нет, стоп,${a.from}!!`,
+      (a) => `${a.short}! Нас прижали${a.from}, головы не поднять!`,
+    ],
+  ],
+  fireUnknown: [
+    [(a) => `${a.pl}, я ${a.me}, по нам ведут огонь, направление не ясно.`],
+    [(a) => `${a.short}, под огнём, не видим откуда!`],
+    [
+      (a) => `${a.short}! Бьют со всех сторон, не понять откуда!!`,
+      (a) => `${a.short}! Огонь отовсюду, нас прижали!!`,
+    ],
   ],
   arty: [
     [(a) => `${a.pl}, я ${a.me}, нас накрывает артиллерия, ${a.here}.`],
-    [(a) => `${a.short}! Артиллерия по нам, ${a.here}!`],
+    [(a) => `${a.short}! Артиллерия по нам, ${a.here}!`, (a) => `${a.short}! Мины ложатся по ${a.here}!`],
+    [
+      (a) => `${a.short}! Арта прямо по нам, ${a.here}!!`,
+      (a) => `${a.short}! Накрывает плотно в ${a.here}, головы не поднять!!`,
+    ],
   ],
   sitrep: [
     [(a) => `${a.pl}, я ${a.me}, нахожусь в ${a.here}, ${a.task}. ${a.n}${a.ride}${a.mood}.`],
-    [(a) => `${a.short}, ${a.here}, ${a.task}! ${a.n}${a.ride}${a.mood}!`],
+    [
+      (a) => `${a.short}, ${a.here}, ${a.task}! ${a.n}${a.ride}${a.mood}!`,
+      (a) => `${a.short}, мы в ${a.here}, ${a.task} — ${a.n}${a.ride}${a.mood}!`,
+    ],
+    [
+      (a) => `${a.short}! Где-то в ${a.here}, ${a.task}! ${a.n}${a.ride}${a.mood}!`,
+      (a) => `${a.short}! В ${a.here}, ${a.task} — ${a.n}${a.ride}${a.mood}!`,
+    ],
+  ],
+  sitrepBusy: [
+    [
+      (a) => `${a.short}, в бою, ждите!`,
+      (a) => `${a.short}! Не до доклада, у нас бой — ждите!`,
+      (a) => `${a.short}! Ведём бой, не могу говорить, ждите!`,
+    ],
   ],
   checkin: [
     [(a) => `${a.pl}, я ${a.me}, слышу вас хорошо.`, (a) => `${a.me}, на связи. Всё тихо.`],
-    [(a) => `${a.short}, ещё держимся!`],
+    [(a) => `${a.short}, ещё держимся!`, (a) => `${a.short}, на связи — держимся!`],
+    [
+      (a) => `${a.short}! Живы ещё, еле-еле!`,
+      (a) => `${a.short}! Некогда говорить, мы тут!`,
+      (a) => `${a.short}! Да, на связи — тут полный бардак!`,
+    ],
   ],
   leader: [
     [(a) => `${a.pl}, я ${a.me}. Командир выбыл, принял командование. ${a.n}.`],
-    [(a) => `${a.short}, командир выбыл! Теперь я за него! ${a.n}!`],
+    [
+      (a) => `${a.short}, командир выбыл! Теперь я за него! ${a.n}!`,
+      (a) => `${a.short}, командира задело! Я на связи, ${a.n}!`,
+    ],
+    [
+      (a) => `${a.short}! Командира срубили! Рация у меня — вроде ${a.n}!`,
+      (a) => `${a.short}! Командир выбыл!! Я за него, ${a.n} — что нам делать?!`,
+    ],
   ],
   dismounted: [
-    [(a) => `${a.pl}, я ${a.me}, оставили ${a.car}. Дальше пешком, мы в ${a.here}.`, (a) => `${a.me}, спешились, ${a.car} оставили. Мы в ${a.here}.`],
+    [
+      (a) => `${a.pl}, я ${a.me}, оставили ${a.car}. Дальше пешком, мы в ${a.here}.`,
+      (a) => `${a.me}, спешились, ${a.car} оставили. Мы в ${a.here}.`,
+    ],
     [(a) => `${a.short}, оставили ${a.car}! Мы пешком, ${a.here}!`],
+    [
+      (a) => `${a.short}! Бросили ${a.car}! Идём пешком, район ${a.here}!`,
+      (a) => `${a.short}! Выскочили из ${a.car}, мы пешком в ${a.here}!`,
+    ],
   ],
   joined: [
     [
       (a) => `${a.pl}, я ${a.me}. К нам вышел последний из ${a.other}, теперь нас ${a.left}.`,
       (a) => `${a.me}, подобрали последнего из ${a.other}. Теперь нас ${a.left}.`,
     ],
-    [(a) => `${a.short}, последний из ${a.other} у нас! Нас теперь ${a.left}!`, (a) => `${a.short}, к нам прорвался последний из ${a.other}! Нас ${a.left}!`],
+    [
+      (a) => `${a.short}, последний из ${a.other} у нас! Нас теперь ${a.left}!`,
+      (a) => `${a.short}, к нам прорвался последний из ${a.other}! Нас ${a.left}!`,
+    ],
+    [
+      (a) => `${a.short}! Последний из ${a.other} к нам выбежал! Нас теперь ${a.left}!`,
+      (a) => `${a.short}! Подобрали выжившего из ${a.other} — нас ${a.left}!`,
+    ],
   ],
   mounted: [
-    [(a) => `${a.pl}, я ${a.me}, погрузились, мы${a.ride}, ${a.here}.`, (a) => `${a.me}, все на борту. Мы${a.ride}, ${a.here}.`],
+    [
+      (a) => `${a.pl}, я ${a.me}, погрузились, мы${a.ride}, ${a.here}.`,
+      (a) => `${a.me}, все на борту. Мы${a.ride}, ${a.here}.`,
+    ],
     [(a) => `${a.short}, погрузились, мы${a.ride}, ${a.here}!`],
+    [(a) => `${a.short}! Заскочили в ${a.car}, ${a.here}!`],
   ],
 };
 
@@ -491,12 +780,24 @@ export function wordReport(
         ? d.lap ? "patrolLap" : "patrolStart"
         : e.kind === "ride"
           ? d.veh === 1 ? "mounted" : "dismounted"
-          : e.kind;
+          : e.kind === "fire" && (d.dir === undefined || d.dir < 0)
+            ? "fireUnknown"
+            : e.kind === "sitrep" && d.busy === 1
+              ? "sitrepBusy"
+              : e.kind;
   const table = (l === "ru" ? RU : EN)[kind];
   if (!table) return "";
   const tone = Math.min(d.tone ?? 0, table.length - 1);
   const lines = table[tone];
   const ru = l === "ru";
+  const v = d.v ?? e.seq;
+  const moodLines =
+    d.mood === 1
+      ? ru ? [", люди на пределе", ", бойцы вымотаны"] : [", the men are shaken", ", morale is low"]
+      : d.mood === 2
+        ? ru ? [", мы тут разваливаемся", ", держимся из последних сил"] : [", we're falling apart here", ", barely holding together"]
+        : [];
+  const wrongDeg = d.wdir !== undefined ? d.wdir : d.dir !== undefined && d.dir >= 0 ? (d.dir + 90) % 360 : -1;
 
   const route = order ? orderPoints(order.data) : [];
   const point = d.leg === undefined ? undefined : route[d.leg - 1];
@@ -529,13 +830,14 @@ export function wordReport(
         ? ru ? "огонь не открываем" : "holding fire"
         : ru ? "ведём бой" : "engaging",
     from: d.dir !== undefined && d.dir >= 0 ? (ru ? ` ${compass(d.dir, l)}` : ` from the ${compass(d.dir, l)}`) : "",
+    wrongFrom: wrongDeg >= 0 ? (ru ? ` ${compass(wrongDeg, l)}` : ` from the ${compass(wrongDeg, l)}`) : "",
     left: n === undefined ? "?" : String(n),
     lost: d.lost === undefined ? "?" : String(d.lost),
     task:
       e.kind === "ack"
         ? (ACK[l][ackKey] ?? ACK[l][""])
         : (TASK[l][d.task ?? "hold"] ?? TASK[l].hold),
-    mood: d.mood === 1 ? (ru ? ", люди на пределе" : ", the men are shaken") : "",
+    mood: moodLines.length ? moodLines[v % moodLines.length] : "",
     reason: REASON[l][d.reason ?? "cannot"] ?? REASON[l].cannot,
     n: n === undefined ? (ru ? "численность неизвестна" : "strength unknown") : men(n, l),
     kind: !called ? "" : `, ${d.name!.startsWith("#") ? inSentence(called) : called}`,

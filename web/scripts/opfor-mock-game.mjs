@@ -20,6 +20,7 @@
 // "admin <text>" is a message from an admin in the game, "admins 0" lets them all leave (nobody
 // answers the PL's messages then), "admins old" plays a mod that knows no messages.
 // "posts 80" sends that many more fortifications and guns.
+// "morale 1'2 20" sets a unit's morale (0-100: >=55 strong, 25-54 shaken, <25 broken).
 // "battery off" / "battery on" silences/restores Hammer (destroyed mortar), "battery rounds <n>" sets HE pool.
 // Pass --no-arty to simulate a mission without enemy artillery.
 //
@@ -123,7 +124,7 @@ const groups = [
   group([1, 3], 5480, 5600, 6, { type: "mg", called: "#AR-Group_NI_MGTeam", kit: [...role(2, "MachineGunner"), ...role(4, "AssistantMachineGunner")] }),
   group([2, 1], 4500, 7300, 9, { type: "sni", called: "Duo - Sharpshooters", kit: ["Marksman", "Marksman"] }),
   group([2, 2], 5050, 7350, 4, { type: "rec", called: "#AR-Group_ReconTeam", kit: role(4, "Scout") }),
-  group([2, 3], 4900, 6800, 7, { veh: true, type: "arm", vn: "#AR-Vehicle_BRDM2_Name", called: "#AR-Group_NoSuchName", kit: role(7, "Rifleman") }),
+  group([2, 3], 4900, 6800, 7, { veh: true, type: "arm", vn: "#AR-Vehicle_BTR70_Name", called: "#AR-Group_NoSuchName", kit: role(7, "Rifleman") }),
   group([3, 1], 6300, 6700, 6, { type: "med", called: "#AR-Group_MedicalSection", kit: role(6, "Medic") }),
   group([4, 1], 5250, 5900, 3, { type: "mg", fixed: true, task: "defend", called: "#AR-Group_NI_MGTeam", kit: [...role(1, "MachineGunner"), ...role(2, "AssistantMachineGunner")] }),
   group([4, 2], 5700, 6350, 2, { fixed: true, task: "defend", called: "#AR-Group_SentryTeam", kit: role(2, "Rifleman") }),
@@ -147,8 +148,8 @@ function fall(g) {
   if (up.length) g.fallen.push(up[irnd(0, up.length - 1)]);
 }
 const inContact = (g) => players.some((p) => p.men > 0 && dist(p, g) < 350);
-const shaken = (g) => g.morale < 50;
-const tone = (g) => (shaken(g) ? 2 : inContact(g) ? 1 : 0);
+const moraleLevel = (g) => (g.morale < 25 ? 2 : g.morale < 55 ? 1 : 0);
+const tone = (g) => moraleLevel(g);
 
 // ---- prepared positions --------------------------------------------------
 
@@ -190,19 +191,23 @@ const here = (g) => ({ px: Math.round(g.x), pz: Math.round(g.z) });
 
 /** Waits like a leader would, and says nothing if nobody is left to say it. */
 function report(g, kind, make, re = null, wait = null) {
-  let sec = wait ?? (inContact(g) ? rnd(15, 40) : rnd(4, 10));
-  if (shaken(g)) sec *= 2;
+  let sec = wait ?? (inContact(g) ? rnd(8, 20) : rnd(2, 5));
+  const lvl = moraleLevel(g);
+  if (lvl === 1) sec *= 1.4;
+  else if (lvl >= 2) sec *= 2.0;
   sec += Math.max(0, (g.leaderDownUntil - Date.now()) / 1000) * speed;
   later(sec, () => {
-    if (g.men <= 0 || g.gone || g.fled || g.host) return;
+    if (g.men <= 0 || g.gone || g.host) return;
     send(kind, g, make(), re);
   });
 }
 
 function seeEnemy(g) {
   if (g.contactPending || Date.now() - g.contactAt < 60_000 / speed) return;
-  if (shaken(g) && Math.random() < 0.3) {
-    g.contactAt = Date.now(); // forgot to report
+  const lvl = moraleLevel(g);
+  if (lvl >= 2 && Math.random() < 0.4) {
+    g.contactAt = Date.now(); // broken unit forgot to report
+    console.log(`  (truth) ${g.name} is broken, missed contact report`);
     return;
   }
   g.contactPending = true;
@@ -212,14 +217,20 @@ function seeEnemy(g) {
   report(g, "contact", () => {
     g.contactPending = false;
     g.contactAt = Date.now();
-    const err = shaken(g) ? 150 : 40;
-    const count = Math.max(1, Math.round(foe.men * (shaken(g) ? rnd(1.5, 2) : rnd(0.6, 1.1))));
+    const curLvl = moraleLevel(g);
+    const err = curLvl >= 2 ? 220 : curLvl === 1 ? 110 : 40;
+    const count =
+      curLvl >= 2
+        ? Math.max(foe.men + 2, Math.round(foe.men * rnd(1.8, 3.2)))
+        : curLvl === 1
+          ? Math.max(foe.men + 1, Math.round(foe.men * rnd(1.3, 2.0)))
+          : Math.max(1, Math.round(foe.men * rnd(0.7, 1.15)));
     return {
       ...here(g), cid: g.cid, ct: "inf", cn: count, err,
       x: Math.round(foe.x + rnd(-err, err)), z: Math.round(foe.z + rnd(-err, err)),
       act: g.roe === "red" ? "hold" : "engage",
     };
-  }, null, rnd(15, 30));
+  }, null, rnd(8, 15));
   later(120, () => { g.contactPending = false; });
 }
 
@@ -227,15 +238,16 @@ function hit(g, n) {
   const lost = Math.min(g.men, n);
   if (lost <= 0) return;
   for (let i = 0; i < lost; i++) fall(g);
-  g.morale -= (60 * lost) / g.start;
+  const drop = Math.min(g.start <= 2 ? 30 : 200, (60 * lost) / g.start);
+  g.morale = Math.max(0, g.morale - drop);
   if (g.men <= 0) {
     console.log(`  (truth) ${g.name} wiped out`);
     return;
   }
   g.lostSince = (g.lostSince ?? 0) + lost;
   if (Math.random() < 0.25) {
-    g.morale -= 15;
-    g.leaderDownUntil = Date.now() + (rnd(60, 120) * 1000) / speed;
+    g.morale = Math.max(0, g.morale - 15);
+    g.leaderDownUntil = Date.now() + (rnd(30, 60) * 1000) / speed;
     console.log(`  (truth) ${g.name} lost its leader`);
     report(g, "leader", () => ({ n: g.men }), null, 2);
   }
@@ -247,10 +259,6 @@ function hit(g, n) {
       g.casualtyPending = false;
       return { lost: said, n: g.men };
     });
-  }
-  if (g.morale < 10 && !g.garrison) {
-    g.fled = true;
-    console.log(`  (truth) ${g.name} broke and ran`);
   }
 }
 
@@ -331,13 +339,21 @@ function onOrder(o) {
   const how = `${o.r ? ` r${o.r}` : ""}${o.pts?.length ? ` pts ${o.pts}` : ""}${o.cycle ? " cycle" : ""}${o.slow ? " slow" : ""}${o.dir >= 0 ? ` dir ${o.dir}` : ""}`;
   const at = o.x || o.z ? ` ${o.x},${o.z}${how}` : "";
   console.log(`[order ${o.seq}] ${g?.name ?? o.gid}: ${o.kind}${at}${o.roe ? ` ${o.roe}` : ""}`);
-  if (!g || g.men <= 0 || g.gone || g.fled) return; // silence
-  if (o.kind === "checkin") return report(g, "checkin", () => ({}), o.seq, inContact(g) ? rnd(3, 5) : rnd(1, 3));
+  if (!g || g.men <= 0 || g.gone) return; // silence
+  if (o.kind === "checkin") return report(g, "checkin", () => ({}), o.seq, inContact(g) ? rnd(2, 3) : rnd(1, 2));
   if (o.kind === "sitrep") {
-    return report(g, "sitrep", () => ({
-      ...here(g), n: g.men, mood: shaken(g) ? 1 : 0,
-      task: inContact(g) ? "fight" : g.task,
-    }), o.seq);
+    g.sitrepOwed = null;
+    return report(g, "sitrep", () => {
+      const lvl = moraleLevel(g);
+      if (lvl >= 2 && inContact(g)) {
+        g.sitrepOwed = { re: o.seq, until: Date.now() + 120_000 / speed };
+        return { busy: 1 };
+      }
+      return {
+        ...here(g), n: g.men, mood: lvl,
+        task: inContact(g) ? "fight" : g.task,
+      };
+    }, o.seq, moraleLevel(g) >= 2 && inContact(g) ? rnd(2, 5) : null);
   }
   if (g.fixed) return report(g, "refuse", () => ({ reason: "cannot" }), o.seq);
   if (o.kind === "roe") {
@@ -404,13 +420,13 @@ function step() {
       run(g);
       continue;
     }
-    const goal = g.fled ? { x: g.x - 50, z: g.z + 50 } : (g.target ?? (g.task === "patrol" ? g.wander : null));
+    const goal = g.target ?? (g.task === "patrol" ? g.wander : null);
     if (!g.target && g.task === "patrol" && (!g.wander || dist(g, g.wander) < 10)) {
       g.wander = { x: g.home.x + rnd(-200, 200), z: g.home.z + rnd(-200, 200) };
     }
     if (goal) {
       const d = dist(g, goal);
-      const v = (g.fled ? 4 : g.veh && g.target ? 9 : g.target && !g.order?.slow ? 2.7 : 1.4) * STEP;
+      const v = (g.veh && g.target ? 9 : g.target && !g.order?.slow ? 2.7 : 1.4) * STEP;
       // DEFEND counts as reached at the edge of its radius, not at the centre.
       const reach = g.order?.kind === "defend" ? g.order.r : v;
       if (d > reach) {
@@ -441,10 +457,10 @@ function step() {
   }
   for (const p of players) {
     if (p.men <= 0) continue;
-    if (!p.target || p.target.men <= 0 || p.target.fled) {
+    if (!p.target || p.target.men <= 0) {
       p.target = quiet && !p.sent
         ? null
-        : groups.filter((g) => g.men > 0 && !g.fled).sort((a, b) => dist(a, p) - dist(b, p))[0];
+        : groups.filter((g) => g.men > 0).sort((a, b) => dist(a, p) - dist(b, p))[0];
     }
     if (!p.target) continue;
     const d = dist(p, p.target);
@@ -454,16 +470,38 @@ function step() {
     }
   }
   for (const g of groups) {
-    if (g.men <= 0 || g.fled) continue;
+    if (g.men <= 0) continue;
+    if (g.sitrepOwed) {
+      if (Date.now() > g.sitrepOwed.until) {
+        g.sitrepOwed = null;
+      } else if (!inContact(g) || moraleLevel(g) < 2) {
+        const re = g.sitrepOwed.re;
+        g.sitrepOwed = null;
+        report(g, "sitrep", () => ({
+          ...here(g), n: g.men, mood: moraleLevel(g),
+          task: inContact(g) ? "fight" : g.task,
+        }), re);
+      }
+    }
     const foes = players.filter((p) => p.men > 0 && dist(p, g) < 350);
     if (foes.length === 0) {
-      g.morale = Math.min(100 - 50 * (1 - g.men / g.start), g.morale + 0.1 * STEP);
+      const cap = 40 + 60 * (g.men / g.start);
+      g.morale = Math.min(cap, g.morale + 0.5 * STEP);
       continue;
     }
+    g.morale = Math.max(0, g.morale - 0.8 * STEP);
     seeEnemy(g);
     if (!g.fireAt || Date.now() - g.fireAt > 180_000 / speed) {
       g.fireAt = Date.now();
-      report(g, "fire", () => ({ ...here(g), dir: bearing(g, foes[0]) }));
+      report(g, "fire", () => {
+        const dir = bearing(g, foes[0]);
+        if (moraleLevel(g) >= 2) {
+          if (Math.random() < 0.25) return { ...here(g), dir: -1 };
+          const wdir = (dir + (Math.random() < 0.5 ? 90 : 270)) % 360;
+          return { ...here(g), dir, wdir };
+        }
+        return { ...here(g), dir };
+      });
     }
     if (Math.random() < 0.02 * STEP) hit(g, irnd(1, 2));
     if (g.roe !== "red" && Math.random() < 0.004 * STEP) foes[0].men--;
@@ -543,7 +581,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (cmd === "truth") {
     console.table(groups.map((it) => ({
       name: it.name, men: it.men, x: Math.round(it.x), z: Math.round(it.z), task: it.task,
-      morale: Math.round(it.morale), fled: !!it.fled, roe: it.roe,
+      morale: Math.round(it.morale), tier: ["strong", "shaken", "broken"][moraleLevel(it)], roe: it.roe,
     })));
     console.table(players.map((p) => ({ name: p.name, men: p.men, x: Math.round(p.x), z: Math.round(p.z), target: p.target?.name })));
     return;
@@ -602,8 +640,15 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const [ct, cv] = [["car", "#AR-Vehicle_M1025_M2_Name"], ["apc", "#AR-Vehicle_LAV25_Name"], ["tank", "#WCS-Vehicle_M1A1_TUSK_Name"], ["apc", undefined]][g.cars = ((g.cars ?? -1) + 1) % 4];
     report(g, "contact", () => ({ ...here(g), cid: ++g.cid, ct, cv, err: 30, x: Math.round(g.x + 250), z: Math.round(g.z + 60 * g.cars), act: "engage" }));
   } else if (cmd === "arty") {
+    g.morale = Math.max(0, g.morale - 8);
     report(g, "arty", () => here(g));
     hit(g, 1);
+  } else if (cmd === "morale") {
+    const val = Number(line.trim().split(/\s+/)[2]);
+    if (Number.isFinite(val)) {
+      g.morale = Math.max(0, Math.min(100, val));
+      console.log(`  (truth) ${g.name} morale -> ${g.morale} (${["strong", "shaken", "broken"][moraleLevel(g)]})`);
+    }
   } else if (cmd === "gm") {
     g.gone = true;
     send("gone", g);

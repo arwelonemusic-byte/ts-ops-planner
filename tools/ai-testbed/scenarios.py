@@ -1473,7 +1473,103 @@ class Artillery:
         return out
 
 
+class Morale:
+    name = "morale"
+    about = "comms-only morale: Strong -> Shaken -> Broken (slow replies, busy SITREP, always answers) and recovery; garrisons included"
+    minutes = 7
+    zero = "first shells"
+
+    def play(self, tb):
+        a = strongest(tb, 1)[0]
+        tb.data["squad"] = a
+        join = next(r["data"] for r in tb.log.reports if r["kind"] == "join" and r["g"] == a)
+        n = join["n"]
+        tb.data["n"] = n
+        garrison = next((r["g"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("gk") == "garrison"), None)
+        tb.data["garrison"] = garrison
+
+        # 1. Baseline Strong SITREP
+        tb.data["s_strong"] = tb.order(a, "sitrep")
+        tb.wait_for("strong sitrep", lambda: tb.answers(tb.data["s_strong"]), 25)
+
+        # 2. Casualties + shells 55 m away -> Shaken (25..54)
+        tb.mark(self.zero)
+        pos = tb.place(a)
+        tb.cmd("thin", a, max(3, n - 2))
+        for i in range(4):
+            tb.cmd("shell", round(pos[0] + 55), round(pos[1] + i * 5))
+            tb.wait(1.5)
+        tb.wait(12)
+        tb.data["s_shaken"] = tb.order(a, "sitrep")
+        tb.wait_for("shaken sitrep", lambda: tb.answers(tb.data["s_shaken"]), 90)
+
+        # 3. Heavy shelling 55 m away -> Broken (< 25) and under fire -> busy SITREP + checkin + move still answered
+        tb.mark("broken barrage")
+        pos = tb.place(a)
+        for i in range(6):
+            tb.cmd("shell", round(pos[0] - 55), round(pos[1] + i * 5))
+            tb.wait(1.5)
+        tb.wait(6)  # shells just landed: unit is Broken and IsUnderFire
+        tb.data["s_broken_busy"] = tb.order(a, "sitrep")
+        tb.data["c_broken"] = tb.order(a, "checkin")
+        tb.wait_for("broken checkin", lambda: tb.answers(tb.data["c_broken"]), 30)
+        tb.wait_for("broken busy sitrep", lambda: tb.answers(tb.data["s_broken_busy"]), 60)
+
+        # Wait for automatic follow-up SITREP (no second PL request!) once shell fire eases up
+        tb.wait_for(
+            "auto follow-up sitrep",
+            lambda: any("px" in r["data"] and not r["data"].get("busy") for r in tb.answers(tb.data["s_broken_busy"])),
+            60,
+        )
+
+        # Also shell a garrison if one exists to verify garrison morale
+        if garrison is not None:
+            gjoin = next(r["data"] for r in tb.log.reports if r["kind"] == "join" and r["g"] == garrison)
+            gx, gz = gjoin["px"], gjoin["pz"]
+            for i in range(6):
+                tb.cmd("shell", round(gx + 55), round(gz + i * 5))
+                tb.wait(1.5)
+            tb.wait(8)
+            tb.data["g_check"] = tb.order(garrison, "checkin")
+            tb.wait_for("garrison checkin", lambda: tb.answers(tb.data["g_check"]), 30)
+
+        # 4. Move order while rattled -> still confirmed (never ignored/fleeing)
+        pos = tb.place(a)
+        tb.data["m_broken"] = tb.order(a, "move", x=round(pos[0] + 60), z=round(pos[1]))
+        tb.wait_for("broken move ack", lambda: tb.answers(tb.data["m_broken"]), 100)
+
+        # 5. Quiet period -> Broken recovers or is no longer busy, full SITREP returns
+        tb.wait(65)
+        tb.data["s_after"] = tb.order(a, "sitrep")
+        tb.wait_for("post-quiet sitrep", lambda: tb.answers(tb.data["s_after"]), 60)
+
+    def check(self, tb):
+        d = tb.data
+        s0 = next((r["data"] for r in tb.answers(d["s_strong"])), None)
+        s1 = next((r["data"] for r in tb.answers(d["s_shaken"])), None)
+        s2_all = tb.answers(d["s_broken_busy"])
+        s2 = next((r["data"] for r in s2_all if r["data"].get("busy") == 1), None)
+        s2_follow = next((r["data"] for r in s2_all if not r["data"].get("busy") and "px" in r["data"]), None)
+        c2 = next((r["data"] for r in tb.answers(d["c_broken"])), None)
+        m2 = next((r["kind"] for r in tb.answers(d["m_broken"])), None)
+        s3 = next((r["data"] for r in tb.answers(d["s_after"])), None)
+
+        out = [
+            ("Strong baseline: tone 0, mood 0, full SITREP", bool(s0) and s0.get("tone") == 0 and s0.get("mood") == 0 and "px" in s0 and "n" in s0, str(s0)),
+            ("After losses + shells: Shaken (tone 1, mood 1, full SITREP)", bool(s1) and s1.get("tone") == 1 and s1.get("mood") == 1 and "px" in s1, str(s1)),
+            ("Broken + under fire: busy SITREP omits grid & strength", bool(s2) and s2.get("tone") == 2 and s2.get("busy") == 1 and "px" not in s2 and "n" not in s2, str(s2)),
+            ("After brush-off: sends real follow-up SITREP automatically", bool(s2_follow) and "px" in s2_follow and "n" in s2_follow, str(s2_follow)),
+            ("Broken still answers check-in (tone 2)", bool(c2) and c2.get("tone") == 2, str(c2)),
+            ("Broken still accepts & confirms move order", m2 == "ack", str(m2)),
+            ("After quiet: full SITREP returns (not busy)", bool(s3) and not s3.get("busy") and "px" in s3 and "n" in s3, str(s3)),
+        ]
+        if d.get("garrison") is not None and d.get("g_check") is not None:
+            gc = next((r["data"] for r in tb.answers(d["g_check"])), None)
+            out.append(("Garrison also drops morale under shelling (tone >= 1)", bool(gc) and (gc.get("tone") or 0) >= 1, str(gc)))
+        return out
+
+
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Crews, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Crews, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale)
 }

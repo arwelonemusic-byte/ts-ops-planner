@@ -125,12 +125,16 @@ export interface OpforData {
   act?: string; // engage | hold
   /** fire: bearing it comes from, -1 = unknown. Defend order: bearing to watch */
   dir?: number;
+  /** fire: wrong bearing shouted before self-correction when broken */
+  wdir?: number;
   /** refuse: pinned | mounted | broken | cannot | notalone */
   reason?: string;
   /** sitrep: hold | move | defend | search | patrol | fight */
   task?: string;
-  /** sitrep: 0 steady, 1 shaken */
+  /** sitrep: 0 strong, 1 shaken, 2 broken */
   mood?: number;
+  /** sitrep: 1 = broken and actively in contact, brush-off without grid/strength */
+  busy?: number;
   /** ack of a ROE order, join: current ROE */
   roe?: string;
   /** arrived on a DEFEND order: 0 = he was inside the radius already */
@@ -151,7 +155,7 @@ export interface OpforData {
   leg?: number;
   /** leg: rounds finished */
   lap?: number;
-  /** How he sounds: 0 calm, 1 tense, 2 panicked */
+  /** How he sounds (morale): 0 strong, 1 shaken, 2 broken */
   tone?: number;
   /** Picks one of the wordings */
   v?: number;

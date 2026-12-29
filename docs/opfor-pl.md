@@ -25,7 +25,7 @@ This file is the single source for the feature: decisions, state, what is left, 
 Don't re-propose what was declined here.
 
 - **Markers move only when a report arrives. The page never gets or hints at the truth**; a wiped-out group just goes silent.
-- **Morale is parked**: no shaken or broken groups, `mood` stays 0, `tone` is 0 or 1. The design is kept at the end of this file. **Nobody flees by himself.** The last man of a squad fights on and takes orders; "Flee and regroup" is an order the PL may give him (2026-12-29, board #50). An automatic version was built the same day and dropped: many squads are pairs from the start, and a sniper who loses his partner should not run off.
+- **Morale is comms-only (2026-12-29):** three tiers (Strong / Shaken / Broken) for both squads and garrisons, manifesting purely in radio comms (wording, delays, contact distortion/drops, contradictory fire bearings, brush-off SITREPs) with no UI morale meter and no change to AI battlefield behavior. **Nobody flees by himself.** The last man of a squad fights on and takes orders; "Flee and regroup" is an order the PL may give him (2026-12-29, board #50). An automatic version was built the same day and dropped: many squads are pairs from the start, and a sniper who loses his partner should not run off.
 - **No "original task"**: a group stays where the PL ordered it, also after a disconnect and after `/opforpl off`. The mission's routes never come back.
 - **ROE goes back to the mission's only when the PL is DISCONNECTED for 5 minutes** (page closed or link lost), never because he is idle with the page open.
 - **Crews of fortifications are fixed positions (2026-12-28):** they report like any group but take no orders, only SITREP and check-in, so the PL can concentrate on the groups that manoeuvre and never pulls a crew off its machine gun by mistake.
@@ -53,7 +53,7 @@ Everything of the first version is built. What is live: the table below. A first
 | Part | Committed | Live |
 |---|---|---|
 | Website | all of it | yes (2026-12-29) |
-| TS Ops Planner mod | all of it (local git repo) | yes, 1.1.4 (2026-12-29). Boards #55 and #57 are newer: tested on a local server, wait for the next upload |
+| TS Ops Planner mod | all of it (local git repo) | yes, 1.1.5 (2026-12-29) |
 | TS Replay (session retry) | all of it (local git repo) | yes, 0.2.2 (2026-12-28) |
 | TS AI (fix 3, voice mute fix, vehicle relocate) | all of it (local git repo) | yes, 1.0.19 (2026-12-28) |
 | `tools/ai-testbed`, this file | all of it | - |
@@ -173,6 +173,11 @@ Release order: website first (inactive without the mod), then TS Replay, then TS
   - While the panel is open from its button the marker tool owns clicks on empty ground. Selecting a squad or contact, starting an order or measuring closes it (`endMarking` in `OpforView`); a new tool that takes map clicks has to do the same. Esc and right click go one step back (selected marker, then the tool), so a right click never sends a move from there.
   - With the tool off a click on a marker edits it and a drag only moves it, as in Remote PL. Delete or Backspace removes the selected one. Hotkeys wait while he types, drags or turns a marker.
   - `OpforMarkerLayer` has a pane of its own (590) below squads and contacts, so a click on a squad always gets the squad. While an order or a measurement is under way the pane lets the mouse through (`.opfor-inert`): Leaflet can't make a marker inert once it is on the map.
+- **Morale (2026-12-29, comms-only):** `TS_OpforMorale.c` (`0..100`, checked every 2 s per unit, applies to both squads and garrisons; `moraleEnabled 1` in `settings.json`). Actual in-game AI behavior is unchanged, squads always answer orders/requests, and there is no morale indicator in the UI.
+  - **Drivers:** casualties (`-60 × share`, capped at `-30` per step for 1–2 man teams; live leavers via `split` don't count), leader down (`-15`), shell within `artyRadius` (`-8`, `0.75×` in armor), `>= 1/3` of men suppressed for `>= 4 s` (`-1/s`, blunted to `0.5×` in armor and `0.65×` in fixed fortifications), outnumbered by recent contacts while isolated (`-0.5/s`, `1.5×` at `2:1+`). Isolation (no friendly unit within `450 m`) multiplies drain by `1.5×` and halves recovery; friendly arrival within `250 m` grants `+12` steadying boost (180 s cooldown) and `1.5×` recovery.
+  - **Recovery & hysteresis:** after `45 s` quiet, `+0.5/s` up to `40 + 60 × (alive / initial)`. Tiers: Strong (`0`, drop `< 55`), Shaken (`1`, drop `< 25`, recover `>= 65`), Broken (`2`, recover `>= 35`).
+  - **Comms effects:** `tone` (`0`/`1`/`2`) and SITREP `mood` (`0`/`1`/`2`) follow morale tier directly (all 22 report kinds have Strong/Shaken/Broken EN+RU variations in `lib/opforText.ts`); reply/check-in/first-contact delays scale `1.4×` Shaken / `2.0×` Broken; contacts inflate counts (`1.3–2.0×` Shaken, `1.8–3.2×` Broken), widen `err` (`1.7×` / `2.6×`, Broken scatters position), degrade/over-call vehicle IDs, and Broken has a `40%` chance to miss a contact cycle; Broken `fire` reports either shout a wrong bearing then self-correct (`wdir`) or report unknown direction (`dir: -1`); Broken + actively engaged `sitrep` sends a shorter brush-off (`busy: 1`, `"in contact, stand by!"`) omitting `px`/`pz`/`n`/`down`, and automatically follows up with the real SITREP once clear (within 120 s).
+  - Verified with `tsc --noEmit`, `npm run build`, and `tools/ai-testbed` scenarios `morale` + `losses` (both PASS, 59 FPS, zero script errors).
 - **Artillery on request (2026-12-29, board #19):** `TS_OpforArtillery.c` (`modded TS_AiArtilleryComponent` + `TS_OpforArtillery`), `lib/opforArtillery.ts`, `components/opfor/OpforArtilleryPanel.tsx`.
   - Takes over the mission's `TS_AiArtilleryComponent` while `/opforpl` is open and the PL is connected (pauses automated `EvaluateStrike()`, shares its remaining HE round pool, cooldown range, inaccuracy offset, warning red smoke and shell prefabs). Returns to automated strikes on `/opforpl off` or after `artyGraceSec` (25 s) of PL disconnect, syncing updated rounds/cooldown if the PL reconnects.
   - Hidden in the UI when `TS_AiArtilleryComponent` is missing or disabled (`m_bEnabled 0`). **No truth leak when destroyed:** if `TS_ScenarioFrameworkActionStopArtillery` sets `m_bActive 0`, nothing is sent to the web; Hammer simply stops answering requests.
@@ -234,17 +239,17 @@ The user has seen them and did not object.
 4. **2D map only.**
 5. **Zones stay populated** until `/opforpl off`, also while the PL is away. Otherwise a PL who reconnects would find his groups deleted or back at full strength.
 
-Report timing, starting values:
+Report timing, starting values (scaled `1.4×` when Shaken, `2.0×` when Broken):
 
-| Situation | Value |
-|---|---|
-| Reply / SITREP when calm | 4–10 s |
-| Reply / SITREP under fire | 15–40 s, and the order starts just as late |
-| Radio check-in when calm | 1–3 s |
-| Radio check-in under fire | 3–5 s |
-| Leader down | Silence for 60–120 s, then the new leader reports |
-| First contact report | 15–30 s after the first sighting |
-| Next report on the same contact | 60 s at the earliest |
+| Situation | Value (Strong) | Shaken (`1.4×`) | Broken (`2.0×`) |
+|---|---|---|---|
+| Reply / SITREP when calm | 2–5 s | 3–7 s | 4–10 s |
+| Reply / SITREP under fire | 8–20 s | 11–28 s | 16–40 s *(SITREP brush-off: 4–10 s)* |
+| Radio check-in when calm | 1–2 s | 1–3 s | 2–4 s |
+| Radio check-in under fire | 2–3 s | 3–4 s | 4–6 s |
+| Leader down | Silence for 30–60 s (garrison 30–90 s), then the new leader reports | — | — |
+| First contact report | 8–15 s after the first sighting | 11–21 s | 16–30 s |
+| Next report on the same contact | 60 s at the earliest | — | — |
 
 ## Directional defence and formations (research and prototype, 2026-12-27, board #27)
 
@@ -305,22 +310,6 @@ Step 5 as built (2026-12-27): "original task" removed everywhere, `TS_OpforConte
 
 Step 6 as built (2026-12-27, only `TS_ReplayRecorder.c` in the TS Replay addon, not published): a failed session start is retried every 15 s, 20 tries (about 5 minutes). Refusals (4xx except 408 and 429) stop at once with a clear error, because a wrong password or address in `ts_replay.json` does not fix itself. Two things a bare retry would have broken: events recorded while waiting now go out in portions of 3000 (one 4 MB request would be over the engine's limit), and after giving up they are thrown away instead of piling up all mission. Tested on the local server: website down for 65 s (opened on try 6, 60,000 of 60,000 numbered events arrived in order, `/opforpl` opened right after), a request that hangs, a normal start, 401, and 20 failed tries.
 
-## Parked: morale
+## Morale (implemented 2026-12-29)
 
-Parked by the user on 2026-12-27. Do not build or re-propose it; this is only the design for later.
-
-Until then: SITREP `mood` stays 0, tone is only calm (0) or tense (1, in contact or under fire), never panicked (2), nobody flees, and the refuse reason `broken` is unused. Report delays, wrong numbers from distance, and silence after a wipe are NOT morale and stay in step 4.
-
-Runs from 0 to 100, checked every 2 s.
-
-| Cause | Effect |
-|---|---|
-| Casualty | −60 × share of the original strength |
-| Leader down | −15 |
-| A third or more of the group suppressed for 5 s | −1 per second |
-| Shell within 100 m | −8 |
-| Outnumbered 2 to 1 by enemies it knows of, no friendly group within 500 m | −0.5 per second |
-| No contact for 60 s | +0.25 per second, capped by losses |
-
-- Below 50: shaken.
-- Below 10: broken. Soldiers drop their weapons, are marked as disarmed and run 400–600 m away from known enemies. The group stops answering, and the PL is not told.
+Moved from parked to live comms-only design above (`TS_OpforMorale.c`, `TS_OpforTuning.c`, `opforText.ts`, `opforNet.ts`, `opforTypes.ts`, `opfor-mock-game.mjs`, testbed `morale`). Fleeing and weapon-dropping were intentionally left out: actual AI battlefield behavior is unchanged and morale manifests purely in radio comms with the PL.
