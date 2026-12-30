@@ -13,7 +13,7 @@
 //   MAN k=v ...                   one soldier, every SAMPLE_SEC
 //   GROUP k=v ...                 one group, every SAMPLE_SEC
 //   FOUND men= seat= x= z=      a group is about to be sorted: does its first man sit at a gun?
-//   PATH g= n= len= straight= on= pts=   the way a group has planned, on = metres per kind of ground
+//   PATH g= n= len= straight= on= pts= who= end=   the way a group has planned, on = metres per kind of ground
 //   DOWN g= id= role=             a command killed this man or knocked him out
 //   COUNT n                       living AI soldiers on foot on the whole map
 //------------------------------------------------------------------------------
@@ -449,6 +449,7 @@ class AiTestbed
 			case "costvars": LogCostVars(); break;
 			case "costs":    SetCosts(unit, w[2]); break;
 			case "path":     LogPath(unit); break;
+			case "setting":  ChangeSetting(w[1], z); break;
 			case "sides":    LogSides(); break;
 			case "killus":   KillUs(); break;
 			case "hideus":   HideUs(); break;
@@ -1131,6 +1132,10 @@ class AiTestbed
 			lap = unit.m_Task.m_iLap;
 		}
 
+		string on = "-";
+		if (!agents.IsEmpty() && agents[0] && agents[0].GetControlledEntity())
+			on = GroundAt(agents[0].GetControlledEntity().GetOrigin());
+
 		string waypoint = "-";
 		if (group.GetCurrentWaypoint())
 			waypoint = group.GetCurrentWaypoint().ClassName();
@@ -1145,7 +1150,7 @@ class AiTestbed
 				doing = utility.GetCurrentAction().ClassName();
 		}
 
-		Log(string.Format("GROUP g=%1 men=%2 task=%3 phase=%4 left=%5 mode=%6 wp=%7 act=%8", gid, agents.Count(), task, phase, left, mode, waypoint, doing) + string.Format(" leg=%1 lap=%2", leg, lap));
+		Log(string.Format("GROUP g=%1 men=%2 task=%3 phase=%4 left=%5 mode=%6 wp=%7 act=%8", gid, agents.Count(), task, phase, left, mode, waypoint, doing) + string.Format(" leg=%1 lap=%2 on=%3", leg, lap, on));
 	}
 
 	//--------------------------------------------------------------------------
@@ -1203,6 +1208,14 @@ class AiTestbed
 	}
 
 	//--------------------------------------------------------------------------
+	//! As a Game Master does it in the settings window
+	protected void ChangeSetting(string key, float value)
+	{
+		TS_AI.Get().TS_SetNumber(key, value);
+		TS_AIApply.OnSettingChanged(key);
+	}
+
+	//--------------------------------------------------------------------------
 	protected void LogPath(TS_OpforUnit unit)
 	{
 		if (!unit || !unit.m_Group)
@@ -1251,8 +1264,13 @@ class AiTestbed
 		}
 
 		float straight;
+		string end = "-";
 		if (points.Count() > 1)
-			straight = vector.DistanceXZ(points[0], points[points.Count() - 1]);
+		{
+			vector last = points[points.Count() - 1];
+			straight = vector.DistanceXZ(points[0], last);
+			end = string.Format("%1,%2", Math.Round(last[0]), Math.Round(last[2]));
+		}
 
 		string on;
 		foreach (string kind, int metres : ground)
@@ -1260,7 +1278,7 @@ class AiTestbed
 			on += string.Format("%1:%2;", kind, metres);
 		}
 
-		Log(string.Format("PATH g=%1 n=%2 len=%3 straight=%4 on=%5 pts=%6 who=%7", unit.m_iGid, points.Count(), Math.Round(length), Math.Round(straight), on, text, who));
+		Log(string.Format("PATH g=%1 n=%2 len=%3 straight=%4 on=%5 pts=%6 who=%7 end=%8", unit.m_iGid, points.Count(), Math.Round(length), Math.Round(straight), on, text, who, end));
 	}
 
 	//--------------------------------------------------------------------------
@@ -1273,6 +1291,7 @@ class AiTestbed
 		trace.Start = pos + "0 1.5 0";
 		trace.End = pos - "0 1 0";
 		trace.Flags = TraceFlags.WORLD | TraceFlags.ENTS;
+		trace.TargetLayers = EPhysicsLayerDefs.Terrain | EPhysicsLayerDefs.Static;	// not the man and his kit
 		if (world.TraceMove(trace, null) >= 1 || !trace.SurfaceProps)
 			return "none";
 

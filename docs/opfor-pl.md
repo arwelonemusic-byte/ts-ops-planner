@@ -55,7 +55,7 @@ Everything of the first version is built. What is live: the table below. A first
 | Website | all but #58 and #61 | yes (2026-12-29). Newer: a click on a radio line that names no place ("roger", casualties, radio checks, ROE) centres the map on where the squad last said it was (board #58), and no radio lines for the forces of the start (board #61; needs the new mod, tried in the page with the simulated game on 2026-12-30) |
 | TS Ops Planner mod | all but "the PL's side", "the closest group is the crew" and "no check-in at the start" (local git repo) | yes, 1.1.6 (2026-12-29). Those three are newer: tested on a local server, committed 2026-12-30, not uploaded |
 | TS Replay (session retry) | all of it (local git repo) | yes, 0.2.2 (2026-12-28) |
-| TS AI (fix 3, voice mute fix, vehicle relocate) | all of it (local git repo) | yes, 1.0.19 (2026-12-28) |
+| TS AI (fix 3, voice mute fix, vehicle relocate) | all but `roadCost` (local git repo) | yes, 1.0.19 (2026-12-28). `roadCost` (board #62) is newer: tested on a local server, committed 2026-12-30, not uploaded |
 | `tools/ai-testbed`, this file | all of it | - |
 
 **Six cards at once (2026-12-29, board #15, #39, #49, #50, #51, #52):** built by several agents, merged and tested together. Full testbed set on the merged state: 23 of 25 runs passed; `gone` was unclear (nobody fired), `lone` failed only on a speed limit that was too strict for rough ground. Afterwards #50 became an order, see "Flee and regroup". Not seen in a real client yet: the admins' dialog, the radial entry, the hints.
@@ -296,23 +296,23 @@ Measured with a throwaway probe on a dedicated server: 11 squads of the test mis
 - **QRFs and Game Master groups (board #20, from the code, 2026-12-28; not watched in a real run):** the mod looks for new enemy groups every `scanIntervalSec` (10 s) as long as the mode is on, and takes one over once its size was the same for `settleScans` (2) more looks, so a new group reports in after about 20 to 45 s. That covers the toolkit's foot QRF (one search waypoint at the spawn, nothing afterwards), a mounted QRF, the men it drops off (they become a group of their own) and groups placed by a Game Master, if they are of an enemy faction players can't join. The first order takes the QRF's waypoint off. Mounted QRF: passengers get out when the vehicle comes within `m_fDropoffDistance` (80 m) of its **original** target, whatever the PL ordered; sent elsewhere, they stay aboard.
 - Toolkit: one-man garrison groups never get a faction, so vanilla skips their group perception (seen 48 of 48 on a server). Read in code only: the QRF retrigger budget subtracts killed groups for good, so a wave that was wiped out is not replaced.
 
-### Squads on foot follow roads (board #62, measured 2026-12-30, not built)
+### Squads on foot take the short way (board #62, built 2026-12-30 in TS AI, not uploaded)
 
-The cause is the ground costs of the soldiers' navmesh, `NavmeshManager` in the game's `ArmaReforger.gproj`: asphalt 1 (the default), dirt road 2.5, open ground 3. A paved way may be up to three times longer and still counts as the shorter one.
+Until then squads marched down roads even when that was a long detour. The cause is the ground costs of the soldiers' navmesh, `NavmeshManager` in the game's `ArmaReforger.gproj`: asphalt 1 (the default), dirt road 2.5, open ground 3. A paved way may be up to three times longer and still counts as the shorter one.
 
-- **Measured** (testbed `roads`: one squad near Provins, the same four places 500 to 580 m away, only the planned way, nobody walked it to the end):
+- **TS AI setting `roadCost`**, 3 by default: a metre of road costs as much as a metre of open ground. 1 = as the game has it, above 3 they avoid roads. In the server file, the mission header and the Game Master's TS AI tab, there it works from the next order on. For all AI on foot, not only the PL's; vehicles have navmeshes of their own.
+- **Measured side by side** (testbed `roads`, 3 runs: two squads, the same four legs of 550 to 780 m; `roadsfar`, 1 run: a march of 2.6 km round Pinewood Lake):
 
-  | Costs | Way compared with the straight line | On asphalt or dirt road |
+  | | `roadCost` 3 | the game's costs |
   |---|---|---|
-  | the game's own | 2 to 27 % longer | 60 % |
-  | asphalt and dirt road 3, like open ground | 1 to 6 % longer | 28 % (one of the places lies along a road, without it 10 %) |
-  | asphalt and dirt road 60 (only as proof) | 3 to 14 % longer | 4 % |
-  | the game's own, set again afterwards | 3 to 25 % longer | 56 % |
+  | Walked, compared with the straight line | 2 % more | 23 to 25 % more |
+  | On asphalt or dirt road | 11 to 13 % of the time | 54 to 56 % |
+  | Longest leg | 239 s, 800 m | 320 to 327 s, 1120 m |
+  | March of 2.6 km | 788 s, 2.7 km | 968 s, 3.5 km |
 
-- The lever works: `AIPathfindingComponent.SetAreaCosts(config)` on the group and every man, with a `NavmeshAreaCostConfig`: `NavmeshName "Soldiers"`, `AreaCosts` with entries like `NavmeshAreaCost Asphalt { AreaCost 3 }`. A file in the profile is enough (`$profile:x.conf`), so TS AI could write it from its settings.
-- Suggestion: 3 for both in TS AI, as a setting. Then a squad takes the shortest way, on a road or not.
-- Not known: whether squads walk the planned way as well as before, ways over several kilometres, and whether men who join later need the costs set again. Vehicles have a navmesh of their own (`BTRlike`), which this doesn't name.
+- **The costs have to be scaled so that the cheapest ground is 1.** With 3 for all of them the engine's search gave up after about 900 m (it ends after a fixed amount of work); scaled, it reaches about 2 km and more, as with the game's costs. `TS_AI_Roads.c` does that.
 - The planned way is with the leader (`GetMovementComponent().GetCurrentPath`), the group's own component returns nothing.
+- Not tested: a fight on the way with players, `roadCost` above 3, navmesh streaming, and other terrains than Everon.
 
 ## What was tested when, and what was not
 

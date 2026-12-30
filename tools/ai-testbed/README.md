@@ -54,7 +54,8 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `route` | A move over several points reports each of them. A patrol goes round at a walk and holds at the end of its round after `/opforpl off` | movement, waypoints, reports |
 | `stuck` | Patrols keep going through a narrow gap in Provins | movement, waypoints |
 | `detour` | The way round a lake leads away from the target for minutes, and nobody is taken for stuck | movement, waypoints |
-| `roads` | Only measures: the way a squad plans to the same four places with the game's ground costs and with others, and how much of it is on roads | navmesh costs, movement |
+| `roads` | Two squads walk the same route side by side, one with TS AI's `roadCost`, one with the game's own ground costs: the first takes the shorter way and less road. Also far targets, a squad that comes later, and the setting changed in the running mission | `roadCost`, movement, a game update |
+| `roadsfar` | The same two squads on a march of 2.6 km round a lake, further than the engine plans at once: both arrive. About 24 minutes, not in `all` | `roadCost`, a game update |
 | `nowhere` | From an island there is no way to the target: they report that they can't get there | movement, waypoints |
 | `removed` | Men of a squad on "return fire" are deleted, as by a Game Master: no script error, everybody else goes on | ROE, reports |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
@@ -141,6 +142,7 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `wreck x z` | Guns within 5 m of the place are gone |
 | `survey x z r` | Writes every fortification and gun around a place to the log (`SF`, `SG`, loose parts `SP`), whoever it belongs to |
 | `costvars`, `costs gid file`, `path gid` | For squads that follow roads (board #62): prints the field names of the engine's ground cost config, sets a config from the profile on a squad, prints the way it has planned |
+| `setting key value` | Changes a TS AI setting in the running mission, as a Game Master does |
 | `noguns` | Opfor PL stops seating gunners, to see what the game does by itself |
 | `player x z`, `noplayer` | Opfor PL treats that place as if a player stood there (for `/opforpl off`), or no longer |
 | `exclude gid` | What a Game Master's "exclude" does |

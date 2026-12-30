@@ -529,51 +529,165 @@ class Detour:
 
 class Roads:
     name = "roads"
-    about = "the way a squad plans to the same places with other ground costs (measures, board #62)"
-    minutes = 9
+    about = "squads on foot take the short way instead of the road: one with TS AI's roadCost, one with the game's own costs, side by side"
+    minutes = 22
     zero = "first order"
     # The game's own costs for soldiers (ArmaReforger.gproj, NavmeshManager, Soldiers)
     GAME = {"Fence": 25, "Avoid": 50, "Roof": 20, "Water": 50, "Asphalt": 1, "OffRoad": 3, "DirtRoad": 2.5, "Ladder": 20, "Door": 10}
-    COSTS = {
-        "game": GAME,
-        "flat": {**GAME, "Asphalt": 3, "DirtRoad": 3},
-        "avoid": {**GAME, "Asphalt": 60, "DirtRoad": 60},  # only to prove that the costs arrive
-    }
-    TARGETS = [(5900, 6450), (5900, 5700), (5150, 5750), (5200, 6550)]
+    START = (5500, 6050)
+    LEGS = [(5900, 5700), (5150, 5750), (5200, 6550), (5900, 6450)]
+    FAR = [(7090, 6030), (7400, 4750), (2900, 5450)]
+    ENDS = ("arrived", "stuck", "refuse", "cannot")
 
     def play(self, tb):
-        for name, costs in self.COSTS.items():
-            rows = "".join(f"  NavmeshAreaCost {area} {{\n   AreaCost {cost}\n  }}\n" for area, cost in costs.items())
-            text = f'NavmeshAreaCostConfig {{\n NavmeshName "Soldiers"\n AreaCosts {{\n{rows} }}\n}}\n'
-            (tb.cmds.parent / f"costs_{name}.conf").write_text(text, encoding="utf-8", newline="\n")
-        (gid,) = tb.nearest(men=4)
-        tb.data["gid"] = gid
-        tb.data["plans"] = []
+        # Two fresh squads next to each other, the mission's own start somewhere else in every run
+        tb.cmd("fiafriends")
+        ours, games = self._squad(tb, *self.START), self._squad(tb, self.START[0] + 25, self.START[1])
+        tb.data.update(ours=ours, games=games, legs=[], plans=[])
+        self._game_costs(tb, games)
         tb.mark(self.zero)
-        for x, z in self.TARGETS:
-            for name in (None, "flat", "avoid", "game"):
-                if name:
-                    tb.cmd("costs", gid, f"costs_{name}.conf")
-                    tb.wait(1)
-                seq = tb.order(gid, "move", x=x, z=z, slow=1)
-                tb.wait_answer(seq, ("ack", "refuse"), 40)
-                tb.wait(6)
-                tb.cmd("path", gid)
-                tb.wait(3)
-                tb.data["plans"].append([name or "untouched", x, z])
+        for n, (x, z) in enumerate([(self.START[0], self.START[1] + 60), *self.LEGS]):
+            t = tb.log.update().men[-1]["t"]
+            seqs = {gid: tb.order(gid, "move", x=x, z=z) for gid in (ours, games)}
+            tb.wait(20)
+            for gid in seqs:
+                self._plan(tb, gid, x, z, f"leg {n}")
+            for seq in seqs.values():
+                tb.wait_answer(seq, self.ENDS, 420)
+            tb.wait(8)
+            tb.data["legs"].append([n, x, z, t, seqs])
+            if n == 0:  # both are at the start: the first part of ways to far places
+                for far in self.FAR:
+                    for gid in seqs:
+                        tb.order(gid, "move", x=far[0], z=far[1], slow=1)
+                    tb.wait(20)
+                    for gid in seqs:
+                        self._plan(tb, gid, *far, "far")
+        # From here on over the same ground as leg 3, where the game's costs make the longest detour
+        x, z = self.LEGS[1]
+        late = self._squad(tb, x, z)
+        x, z = self.LEGS[2]
+        for cost, what in ((None, "late squad"), (1, "late squad, set to 1"), (3, "late squad, set to 3 again")):
+            if cost:
+                tb.cmd("setting", "roadCost", cost)
+                tb.wait(2)
+            tb.order(late, "move", x=x, z=z, slow=1)
+            tb.wait(14)
+            self._plan(tb, late, x, z, what)
+
+    def _game_costs(self, tb, gid):
+        """The game's own costs for one squad, TS AI has set its own when they appeared."""
+        rows = "".join(f"  NavmeshAreaCost {area} {{\n   AreaCost {cost}\n  }}\n" for area, cost in self.GAME.items())
+        text = f'NavmeshAreaCostConfig {{\n NavmeshName "Soldiers"\n AreaCosts {{\n{rows} }}\n}}\n'
+        (tb.cmds.parent / "costs_game.conf").write_text(text, encoding="utf-8", newline="\n")
+        tb.cmd("costs", gid, "costs_game.conf")
+
+    def _squad(self, tb, x, z):
+        """The number of a new squad of friends at that place."""
+        known = {r["g"] for r in tb.log.update().reports if r["kind"] == "join"}
+        tb.cmd("fia", x, z)
+
+        def joined():
+            return next((r["g"] for r in tb.log.reports if r["kind"] == "join" and r["g"] not in known and distance(r["data"]["px"], r["data"]["pz"], x, z) < 60), None)
+
+        gid = tb.wait_for("a new squad", joined, 120)
+        tb.wait_for("its first sample", lambda: any(m["g"] == gid for m in tb.log.men), 30)
+        return gid
+
+    def _plan(self, tb, gid, x, z, what):
+        for _ in range(5):  # now and then nobody has a way for a moment, with the game's costs as well
+            done = len(self._ways(tb))
+            tb.cmd("path", gid)
+            tb.wait_for("the way", lambda: len(self._ways(tb)) > done, 20)
+            way = self._ways(tb)[-1]
+            if way["end"] != "-":
+                break
+            tb.wait(3)
+        tb.data["plans"].append([gid, x, z, what, way])
+
+    @staticmethod
+    def _ways(tb):
+        return [dict(p.split("=", 1) for p in line.split("[TB] PATH ")[1].split()) for line in tb.log.raw if "[TB] PATH " in line]
 
     def check(self, tb):
-        ways = [dict(p.split("=", 1) for p in line.split("[TB] PATH ")[1].split()) for line in tb.log.raw if "[TB] PATH " in line]
-        out = [("every order has a way", len(ways) == len(tb.data["plans"]) or None, f"{len(ways)} of {len(tb.data['plans'])}")]
-        share = {}
-        for (name, x, z), way in zip(tb.data["plans"], ways):
+        ours, games = tb.data["ours"], tb.data["games"]
+        out = []
+        sums = {ours: [0, 0, 0, 0], games: [0, 0, 0, 0]}  # straight, walked, samples on a road, samples
+        for n, x, z, t, seqs in tb.data["legs"]:
+            for gid, seq in seqs.items():
+                gid = int(gid)
+                end = next((r for r in tb.answers(seq) if r["kind"] in self.ENDS), None)
+                until = end["t"] if end else t + 450
+                way = [(m["x"], m["z"]) for m in tb.men(gid, t, until) if m["i"] == 0]
+                walked = sum(distance(*a, *b) for a, b in zip(way, way[1:]))
+                straight = distance(*way[0], *way[-1]) if way else 0
+                on = [g["on"] for g in tb.log.groups if g["g"] == gid and t <= g["t"] <= until]
+                road = sum(k in ("asphalt", "dirt_road") for k in on)
+                who = "roadCost" if gid == ours else "game's costs"
+                out.append((f"leg {n}, {who}", bool(end) and end["kind"] == "arrived", f"{end['kind'] if end else 'no end'} after {until - t:.0f} s, {walked:.0f} m for {straight:.0f} m, {road / max(1, len(on)):.0%} on roads"))
+                if n:  # the way to the start differs
+                    for k, v in enumerate((straight, walked, road, len(on))):
+                        sums[gid][k] += v
+        (s1, w1, r1, n1), (s2, w2, r2, n2) = sums[ours], sums[games]
+        text = f"{w1 / max(1, s1):.2f} against {w2 / max(1, s2):.2f} times the straight line"
+        out.append(("with roadCost they walk less far", w1 / max(1, s1) < w2 / max(1, s2) - 0.03, text))
+        out.append(("and less on roads", r1 / max(1, n1) < r2 / max(1, n2) - 0.1, f"{r1 / max(1, n1):.0%} against {r2 / max(1, n2):.0%}"))
+        factor, closer = {}, {}
+        for gid, x, z, what, way in tb.data["plans"]:
             on = dict(p.split(":") for p in way["on"].split(";") if p)
             total = sum(int(v) for v in on.values()) or 1
             road = sum(int(v) for k, v in on.items() if k in ("asphalt", "dirt_road"))
-            share.setdefault(name, []).append(road / total)
-            out.append((f"to {x} {z}, {name}", True, f"{way['len']} m, straight {way['straight']} m, {road / total:.0%} on roads ({way['on']})"))
-        mean = {k: sum(v) / len(v) for k, v in share.items()}
-        out.append(("the costs arrive", mean.get("avoid", 1) < mean.get("untouched", 0) - 0.05, str({k: f"{v:.0%}" for k, v in mean.items()})))
+            factor[what] = int(way["len"]) / max(1, int(way["straight"]))
+            off = distance(*(float(v) for v in way["end"].split(",")), x, z) if way["end"] != "-" else 9999
+            who = "" if gid not in (ours, games) else ", roadCost" if gid == ours else ", game's costs"
+            # The engine's search ends somewhere on far ways, the rest is planned when they get there
+            if what == "far":
+                got = (distance(x, z, *self.START) - off)
+                closer.setdefault(gid, []).append(got)
+                who += f", {got:.0f} m closer"
+            good = None if way["end"] == "-" else True
+            out.append((f"plan to {x} {z}, {what}{who}", good, f"{way['len']} m for {way['straight']} m, {road / total:.0%} on roads, ends {off:.0f} m from the target"))
+        out.append(("far ways are planned about as far as with the game's costs", all(a >= b - 250 for a, b in zip(closer[ours], closer[games])), f"{[round(v) for v in closer[ours]]} against {[round(v) for v in closer[games]]} m closer"))
+        short, long, again = (factor.get(k, 0) for k in ("late squad", "late squad, set to 1", "late squad, set to 3 again"))
+        out.append(("a squad that comes later has it, too", 0 < short <= 1.1, f"{short:.2f}"))
+        out.append(("changed in the running mission it works at once", long > short + 0.08 and 0 < again <= 1.1, f"1: {long:.2f}, 3 again: {again:.2f}"))
+        return out
+
+
+class RoadsFar(Roads):
+    name = "roadsfar"
+    about = "the same two squads on a march of 2.6 km round a lake, further than the engine plans at once: both arrive"
+    minutes = 24
+    extra = True
+    TARGET = (2900, 5450)
+
+    def play(self, tb):
+        tb.cmd("fiafriends")
+        ours, games = self._squad(tb, *self.START), self._squad(tb, self.START[0] + 25, self.START[1])
+        self._game_costs(tb, games)
+        tb.mark(self.zero)
+        x, z = self.TARGET
+        t = tb.log.update().men[-1]["t"]
+        tb.data.update(ours=ours, games=games, start=t, seqs={gid: tb.order(gid, "move", x=x, z=z) for gid in (ours, games)})
+        for _ in range(130):
+            tb.wait(10)
+            if all(any(r["kind"] in self.ENDS for r in tb.answers(seq)) for seq in tb.data["seqs"].values()):
+                break
+
+    def check(self, tb):
+        t, out = tb.data["start"], []
+        for gid, seq in tb.data["seqs"].items():
+            gid = int(gid)
+            end = next((r for r in tb.answers(seq) if r["kind"] in self.ENDS), None)
+            until = end["t"] if end else t + 1300
+            way = [(m["x"], m["z"]) for m in tb.men(gid, t, until) if m["i"] == 0]
+            walked = sum(distance(*a, *b) for a, b in zip(way, way[1:]))
+            on = [g["on"] for g in tb.log.groups if g["g"] == gid and t <= g["t"] <= until]
+            road = sum(k in ("asphalt", "dirt_road") for k in on)
+            who = "roadCost" if gid == tb.data["ours"] else "game's costs"
+            out.append((f"{who}: arrives", bool(end) and end["kind"] == "arrived", f"{end['kind'] if end else 'no end'} after {until - t:.0f} s, {walked:.0f} m for {distance(*way[0], *way[-1]):.0f} m, {road / max(1, len(on)):.0%} on roads"))
+        halts = [line.split("[TS_Opfor] ")[-1].strip() for line in tb.log.raw if "is stuck, short halt" in line and seconds_of(line) > t]
+        out.append(("nobody is taken for stuck", not halts, str(halts)))
         return out
 
 
@@ -997,6 +1111,7 @@ class Vehicles:
         tb.data["riding"] = riding()
         gid = next((g for g, name in riding().items() if "BRDM2" in name), None) or next(iter(riding()))
         tb.data["gid"] = gid
+        tb.wait_for("its first sample", lambda: any(m["g"] == gid for m in tb.log.men), 30)
         # What an order gets for an answer says it, too
         x, z = tb.place(gid)
         seq = tb.order(gid, "move", x=x + 60, z=z)
@@ -1138,9 +1253,9 @@ class Messages:
 
 
 def strongest(tb, count):
-    """The squads on foot with the most men. Their size differs from run to run."""
+    """The squads on foot with the most men, of equals the one closest to Provins. Their size differs from run to run."""
     squads = tb.squads()
-    ranked = sorted(squads, key=lambda g: -squads[g]["n"])
+    ranked = sorted(squads, key=lambda g: (-squads[g]["n"], distance(squads[g]["x"], squads[g]["z"], 5486, 6087)))
     if len(ranked) < count:
         raise RuntimeError(f"only {len(ranked)} squads on foot")
     return ranked[:count]
@@ -1736,5 +1851,5 @@ class Morale:
 
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, Nowhere, Removed, Patrol, Posts, Crews, Btr, ThirdSide, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Nowhere, Removed, Patrol, Posts, Crews, Btr, ThirdSide, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale)
 }
