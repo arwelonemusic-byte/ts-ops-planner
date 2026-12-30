@@ -1,5 +1,5 @@
 import { readPosts, type OpforPost } from "@/lib/opforPosts";
-import { STRIKE_CIRCLE, STRIKE_LINE, STRIKE_ROUNDS, TASK_KINDS } from "@/lib/opforTypes";
+import { CONTACT_AGAIN, STRIKE_CIRCLE, STRIKE_LINE, STRIKE_ROUNDS, TASK_KINDS } from "@/lib/opforTypes";
 import type { GroupType, OpforData, OpforEntry, OpforMark, Roe, TaskKind } from "@/lib/opforTypes";
 
 // What the Opfor PL knows, derived from the session log. Pure, so the map,
@@ -95,7 +95,10 @@ export interface OpforGroup {
 
 export interface OpforContact {
   key: string;
+  /** Who spoke about it last. */
   gid: number;
+  /** Everybody else who has said that he sees it, latest first. */
+  others: number[];
   type: string;
   /** What vehicle it is, as the game calls it. */
   vehicleName: string | null;
@@ -205,13 +208,17 @@ export const canRegroup = (g: OpforGroup) => takesOrders(g) && !g.gone && !g.veh
 const TROUBLE = new Set(["contact", "casualty", "fire", "arty"]);
 /** Lines that must not be overlooked in the log and on the map. */
 export const isHot = (kind: string) => TROUBLE.has(kind) || kind === "leader";
+/** One marker per contact on the net. Mods before 2026-12-30 number them per squad. */
+export const contactKey = (e: OpforEntry) => (e.data.nid ? `c:0:${e.data.nid}` : `c:${e.gid}:${e.data.cid ?? 0}`);
+/** "Still there": nothing is new, so nothing pops up. */
+export const isQuiet = (e: OpforEntry) => e.kind === "contact" && e.data.rep === CONTACT_AGAIN.still;
 /** Contact lines (by seq) about something the same leader has reported before. */
 export function repeatedContacts(log: OpforEntry[]): Set<number> {
   const known = new Set<string>();
   const again = new Set<number>();
   for (const e of log) {
-    if (e.dir !== "net" || e.kind !== "contact" || e.data.cid === undefined) continue;
-    const key = `${e.gid}:${e.data.cid}`;
+    if (e.dir !== "net" || e.kind !== "contact" || (e.data.cid === undefined && !e.data.nid)) continue;
+    const key = `${e.gid}:${contactKey(e)}`;
     if (known.has(key)) again.add(e.seq);
     known.add(key);
   }
@@ -470,10 +477,12 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
     else if (e.kind === "arrived" || e.kind === "clear") setOrder(who, e.re, "done");
     else if (e.kind === "stuck") setOrder(who, e.re, "failed");
     else if (e.kind === "contact" && d.x !== undefined && d.z !== undefined) {
-      const key = `c:${e.gid}:${d.cid ?? 0}`;
+      const key = contactKey(e);
+      const known = contacts.get(key);
       contacts.set(key, {
         key,
         gid: e.gid,
+        others: known ? [known.gid, ...known.others].filter((gid) => gid !== e.gid) : [],
         type: d.ct ?? "inf",
         vehicleName: d.cv ?? null,
         count: d.cn ?? null,

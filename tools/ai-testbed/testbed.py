@@ -502,9 +502,13 @@ class Rig:
         (self.profile / "cmds.txt").unlink(missing_ok=True)
         shutil.rmtree(self.profile / "TS_Opfor", ignore_errors=True)  # written anew with the defaults
         ai = json.loads((HERE / "ai-settings.json").read_text(encoding="utf-8-sig"))
-        ai.update(self.settings)
+        ai.update({k: v for k, v in self.settings.items() if not k.startswith("opfor.")})
         ai["debug"] = True
         (self.profile / "TS_AI" / "settings.json").write_text(json.dumps(ai, indent=1), encoding="utf-8")
+        opfor = {k.removeprefix("opfor."): v for k, v in self.settings.items() if k.startswith("opfor.")}
+        if opfor:  # keys left out keep their default
+            (self.profile / "TS_Opfor").mkdir(parents=True)
+            (self.profile / "TS_Opfor" / "settings.json").write_text(json.dumps(opfor), encoding="utf-8")
 
         auth = base64.b64encode(f"{env_value('PLANNER_USER')}:{env_value('PLANNER_PASS')}".encode()).decode()
         replay = {"contextURL": f"http://127.0.0.1:{PROXY_PORT}/", "authBasic": auth}
@@ -784,7 +788,7 @@ def main():
     q.add_argument("--minutes", type=float, default=15)
     for it in (p, q):
         it.add_argument("--stream", action="store_true", help="navmesh streaming on for all (Workbench, most servers)")
-        it.add_argument("--set", action="append", default=[], type=parse_setting, metavar="KEY=VALUE", help="TS AI setting")
+        it.add_argument("--set", action="append", default=[], type=parse_setting, metavar="KEY=VALUE", help="TS AI setting, or opfor.KEY=VALUE for one of Opfor PL")
     r = sub.add_parser("report")
     r.add_argument("folder", nargs="?")
     c = sub.add_parser("cmd")

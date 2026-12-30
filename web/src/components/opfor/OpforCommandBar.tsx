@@ -7,7 +7,7 @@ import { taskText } from "@/components/opfor/OpforGroupList";
 import { FOCUS, Ghost, HOVER, HOVER_DARK, PLATE, Tip } from "@/components/opfor/ui";
 import { canRegroup, silentMinutes, takesOrders, troubleNow, type OpforContact, type OpforGroup } from "@/lib/opforState";
 import { SHAPES, setShape, type Draft } from "@/lib/opforDraft";
-import { contactName, gameName, groupName, kitLines, men, vehicleName } from "@/lib/opforText";
+import { contactName, gameName, groupName, groupShort, kitLines, men, vehicleName } from "@/lib/opforText";
 import { ROES, type OrderKind, type Roe, type TaskKind } from "@/lib/opforTypes";
 
 const TASKS: { kind: TaskKind | "regroup"; key: string }[] = [
@@ -21,6 +21,9 @@ const REQUESTS = [
   { kind: "sitrep", key: "Q" },
   { kind: "checkin", key: "C" },
 ] as const;
+
+/** More squads that see the same contact than this are only counted. */
+const ALSO_MAX = 4;
 
 const WELL = "bg-[#14181a] rounded-[14px]";
 const BUTTON =
@@ -55,6 +58,7 @@ export function OpforCommandBar({
   host,
   contact,
   contactBy,
+  contactOthers,
   now,
   since,
   placing,
@@ -78,6 +82,8 @@ export function OpforCommandBar({
   host: OpforGroup | null;
   contact: OpforContact | null;
   contactBy: OpforGroup | null;
+  /** Who else has said that he sees it. */
+  contactOthers: OpforGroup[];
   now: number;
   /** "3 min ago" */
   since: (at: number) => string;
@@ -106,6 +112,17 @@ export function OpforCommandBar({
     const title = what[0].toUpperCase() + what.slice(1);
     // The name is a button, wherever the sentence of the language puts it.
     const [before, after] = t("opfor.contactBy", { who: "\n", ago: since(contact.at) }).split("\n");
+    const link = (g: OpforGroup, name: string) => (
+      <button
+        key={g.gid}
+        type="button"
+        title={t("opfor.showGroup")}
+        onClick={() => onShowGroup(g)}
+        className={`rounded-[4px] font-medium text-[#f4db50] underline decoration-[#f4db50]/50 underline-offset-[3px] hover:decoration-[#f4db50] ${FOCUS}`}
+      >
+        {name}
+      </button>
+    );
     return (
       <Shell>
         <div className="min-h-11 pl-2 flex items-center gap-[10px]">
@@ -114,19 +131,19 @@ export function OpforCommandBar({
           <span className="text-[15px] font-bold">{title}</span>
           <span className="mr-3 text-white/85">
             {before}
-            {contactBy ? (
-              <button
-                type="button"
-                title={t("opfor.showGroup")}
-                onClick={() => onShowGroup(contactBy)}
-                className={`rounded-[4px] font-medium text-[#f4db50] underline decoration-[#f4db50]/50 underline-offset-[3px] hover:decoration-[#f4db50] ${FOCUS}`}
-              >
-                {groupName(contactBy, locale)}
-              </button>
-            ) : (
-              "?"
-            )}
+            {contactBy ? link(contactBy, groupName(contactBy, locale)) : "?"}
             {after}
+            {contactOthers.length > 0 && (
+              <>
+                {". "}
+                {t("opfor.contactAlso")}{" "}
+                {contactOthers.slice(0, ALSO_MAX).map((g, i) => [
+                  i > 0 && ", ",
+                  link(g, g.garrison ? groupName(g, locale) : groupShort(g, locale)),
+                ])}
+                {contactOthers.length > ALSO_MAX && ` +${contactOthers.length - ALSO_MAX}`}
+              </>
+            )}
           </span>
           <Raised icon="remove" label={t("opfor.dismiss")} onClick={onDismiss} />
           <Ghost icon="close" label={t("opfor.deselect", { who: title })} onClick={onDeselect} />

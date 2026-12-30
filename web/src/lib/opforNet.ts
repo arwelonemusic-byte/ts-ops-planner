@@ -110,6 +110,8 @@ const INT_FIELDS: Record<string, [number, number]> = {
   lost: [0, 500],
   who: [1, 1_000_000],
   cid: [0, 1_000_000],
+  nid: [1, 1_000_000],
+  rep: [0, 3],
   cn: [0, 500],
   x: [0, COORD_MAX],
   z: [0, COORD_MAX],

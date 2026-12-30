@@ -2019,7 +2019,84 @@ class Morale:
         return out
 
 
+class SameContact:
+    name = "samecontact"
+    about = "squads that see the same enemy share one contact: one calls it out, the others confirm or correct it; a second enemy squad somewhere else is a contact of its own"
+    minutes = 8
+    zero = "first US squad"
+    PLACES = [(5250, 6262), (5262, 6275), (5240, 6288)]
+
+    def play(self, tb):
+        squads = tb.nearest(count=3, men=4)
+        tb.data["squads"] = squads
+        # Side by side in the open west of Provins. A move, not a defence: in cover they see nobody
+        for gid, (x, z) in zip(squads, self.PLACES):
+            tb.cmd("take", gid, x, z)
+            tb.order(gid, "move", x=x, z=z)
+        tb.wait(20)
+        tb.mark(self.zero)
+        tb.cmd("us", 5150, 6345, 5165, 6335)
+        tb.wait(80)
+        tb.mark("second US squad")
+        tb.cmd("us", 5370, 6300, 5310, 6285)  # 200 m from the first, and towards his squads
+        tb.wait(170)
+
+    def _contacts(self, tb, since=None):
+        since = tb.marks[since or self.zero]
+        return [r for r in tb.log.reports if r["kind"] == "contact" and r["t"] >= since and r["data"].get("ct") == "inf"]
+
+    def check(self, tb):
+        said = self._contacts(tb)
+        nids = {}
+        for r in said:
+            nids.setdefault(r["data"].get("nid", 0), []).append(r)
+        show = {n: [(r["g"], r["data"].get("rep", 0), round(r["t"] - tb.marks[self.zero])) for r in rs] for n, rs in nids.items()}
+        seen = len({r["g"] for r in said})
+        out = [("every contact has a number on the net", 0 not in nids if said else None, f"{len(said)} reports, {{number: [(group, what, s)]}} {show}")]
+        kept = sum("on the net, NOTHING" in line for line in tb.log.raw)
+        shared = [n for n, rs in nids.items() if n and len({r["g"] for r in rs}) > 1]
+        out.append(("squads share a contact", bool(shared) if seen > 1 else None, f"{len(shared)} of {len(nids)} numbers, {seen} squads saw somebody, {kept} lines left out"))
+        twice = [n for n, rs in nids.items() if sum(not r["data"].get("rep") for r in rs) != 1]
+        out.append(("each is called out as new once, first", not twice and all(not rs[0]["data"].get("rep") for rs in nids.values()) if said else None, str(twice)))
+        again = [(n, g) for n, rs in nids.items() for g in {r["g"] for r in rs} if sum(r["g"] == g and r["data"].get("rep") == 1 for r in rs) > 1]
+        out.append(("nobody confirms twice", not again, str(again)))
+        off = []
+        for r in said:
+            d = r["data"]
+            places = [m for m in tb.men(side="blue", since=r["t"] - 60, until=r["t"] + 3)]
+            off.append((round(min((distance(d["x"], d["z"], m["x"], m["z"]) for m in places), default=999)), d["err"], r["g"]))
+        out.append(("the place is right", all(m <= err + 40 for m, err, _ in off) if off else None, f"(m off, allowed, group): {off}"))
+        first = {r["data"].get("nid") for r in said if r["t"] < tb.marks["second US squad"]}
+        late = [r for r in said if r["t"] >= tb.marks["second US squad"] and r["data"].get("nid") not in first]
+        out.append(("the second squad is a contact of its own", bool(late) or None, f"{len(first)} numbers before, new afterwards: {sorted({r['data'].get('nid') for r in late})}"))
+        out.append(("few contacts for two squads", 1 <= len(nids) <= 5 if said else None, f"{len(nids)} numbers"))
+        return out
+
+
+class ContactRules:
+    name = "contactrules"
+    about = "every rule by which squads share a contact, with made-up squads and fixed numbers (addon/Scripts/Game/AiTestbedContacts.c)"
+    minutes = 3
+    zero = "rules"
+
+    def play(self, tb):
+        # Their men stand in for the enemies, 40 of them
+        tb.wait_for("50 men", lambda: sum(r["data"].get("n", 0) for r in tb.log.reports if r["kind"] == "join") >= 50, 180)
+        tb.mark(self.zero)
+        tb.cmd("contactrules")
+        tb.wait_for("the rules", lambda: any("[TB] RULES done" in line or "not enough entities" in line for line in tb.log.raw), 30)
+
+    def check(self, tb):
+        lines = [line.split("[TB] RULE ", 1)[1].strip() for line in tb.log.raw if "[TB] RULE " in line]
+        out = [("all rules were tried", len(lines) >= 24, f"{len(lines)}")]
+        for line in lines:
+            word, _, rest = line.partition(" ")
+            what, _, got = rest.partition(" | ")
+            out.append((what, word == "ok", got))
+        return out
+
+
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale, SameContact, ContactRules)
 }

@@ -336,6 +336,43 @@ const EN: Lines = {
       (a) => `${a.short}! Enemy near ${a.at}, looks like ${a.what}! ${a.act}!`,
     ],
   ],
+  // The net knows this contact already: "we see them, too", a correction, "still there".
+  contactConfirm: [
+    [
+      (a) => `${a.pl}, this is ${a.me}, confirm that contact, grid ${a.at}. We see them, too.`,
+      (a) => `${a.me}, confirmed, we have eyes on them at grid ${a.at}, too. ${a.act}.`,
+    ],
+    [
+      (a) => `${a.short}, confirmed, we see them, too, around ${a.at}! ${a.act}!`,
+      (a) => `${a.short}, that contact near ${a.at}, we've got them, too! ${a.act}!`,
+    ],
+    [
+      (a) => `${a.short}! Yeah, we see them! Near ${a.at}!`,
+      (a) => `${a.short}! Same ones, around ${a.at}, they're on us, too!`,
+    ],
+  ],
+  contactUpdate: [
+    [
+      (a) => `${a.pl}, this is ${a.me}, update on that contact: ${a.what}, grid ${a.at}. ${a.act}.`,
+      (a) => `${a.me}, contact update. ${a.what}, grid ${a.at}. ${a.act}.`,
+    ],
+    [
+      (a) => `${a.short}, update on the contact! ${a.what}, around ${a.at}! ${a.act}!`,
+      (a) => `${a.short}, correction — ${a.what}, near ${a.at}! ${a.act}!`,
+    ],
+    [
+      (a) => `${a.short}! No, wait — ${a.what}, somewhere near ${a.at}!`,
+      (a) => `${a.short}! They're around ${a.at} now! ${a.what}, I think!`,
+    ],
+  ],
+  contactStill: [
+    [
+      (a) => `${a.pl}, this is ${a.me}, contact unchanged: ${a.what}, grid ${a.at}.`,
+      (a) => `${a.me}, enemy still at grid ${a.at}, ${a.what}.`,
+    ],
+    [(a) => `${a.short}, they're still there, ${a.what}, around ${a.at}!`],
+    [(a) => `${a.short}! Still there, near ${a.at}! They won't let up!`],
+  ],
   casualty: [
     [
       (a) => `${a.pl}, this is ${a.me}, ${a.lost} down, ${a.left} left.`,
@@ -575,6 +612,43 @@ const RU: Lines = {
       (a) => `${a.short}! Противник у ${a.at}, похоже, ${a.what}! ${a.act}!`,
     ],
   ],
+  // Контакт в сети уже известен: подтверждение, уточнение, «всё ещё там».
+  contactConfirm: [
+    [
+      (a) => `${a.pl}, я ${a.me}, контакт подтверждаю, квадрат ${a.at}. Тоже наблюдаем.`,
+      (a) => `${a.me}, подтверждаю, противника в квадрате ${a.at} тоже видим. ${a.act}.`,
+    ],
+    [
+      (a) => `${a.short}, подтверждаю, тоже их видим, район ${a.at}! ${a.act}!`,
+      (a) => `${a.short}, тех, что возле ${a.at}, мы тоже видим! ${a.act}!`,
+    ],
+    [
+      (a) => `${a.short}! Да, видим их! Где-то у ${a.at}!`,
+      (a) => `${a.short}! Те же самые, район ${a.at}, по нам тоже работают!`,
+    ],
+  ],
+  contactUpdate: [
+    [
+      (a) => `${a.pl}, я ${a.me}, уточняю по контакту: ${a.what}, квадрат ${a.at}. ${a.act}.`,
+      (a) => `${a.me}, уточнение по контакту. ${a.what}, квадрат ${a.at}. ${a.act}.`,
+    ],
+    [
+      (a) => `${a.short}, уточняю! ${a.what}, район ${a.at}! ${a.act}!`,
+      (a) => `${a.short}, поправка — ${a.what}, возле ${a.at}! ${a.act}!`,
+    ],
+    [
+      (a) => `${a.short}! Нет, стой — ${a.what}, где-то у ${a.at}!`,
+      (a) => `${a.short}! Они теперь у ${a.at}! Похоже, ${a.what}!`,
+    ],
+  ],
+  contactStill: [
+    [
+      (a) => `${a.pl}, я ${a.me}, по контакту без изменений: ${a.what}, квадрат ${a.at}.`,
+      (a) => `${a.me}, противник всё ещё в квадрате ${a.at}, ${a.what}.`,
+    ],
+    [(a) => `${a.short}, они всё ещё там, ${a.what}, район ${a.at}!`],
+    [(a) => `${a.short}! Всё ещё там, у ${a.at}! Не отстают!`],
+  ],
   casualty: [
     [
       (a) => `${a.pl}, я ${a.me}, потери: ${a.lost}. В строю ${a.left}.`,
@@ -764,6 +838,9 @@ function ackName(order: OpforEntry): string {
   return name === "defend" && order.data.pts ? "defend.line" : name;
 }
 
+/** By `rep`, see CONTACT_AGAIN. */
+const CONTACT_LINE = ["contact", "contactConfirm", "contactUpdate", "contactStill"];
+
 /** The sentence a leader says. `order` is what he answers, when he answers something; `other` the squad in `who`. */
 export function wordReport(
   e: OpforEntry,
@@ -784,7 +861,9 @@ export function wordReport(
             ? "fireUnknown"
             : e.kind === "sitrep" && d.busy === 1
               ? "sitrepBusy"
-              : e.kind;
+              : e.kind === "contact"
+                ? CONTACT_LINE[d.rep ?? 0]
+                : e.kind;
   const table = (l === "ru" ? RU : EN)[kind];
   if (!table) return "";
   const tone = Math.min(d.tone ?? 0, table.length - 1);

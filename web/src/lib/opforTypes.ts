@@ -36,6 +36,9 @@ export const STRIKE_CIRCLE = { min: 25, max: 200, default: 50 } as const;
 export const STRIKE_LINE = { min: 25, max: 400 } as const;
 export const STRIKE_ROUNDS = { min: 1, max: 10, default: 5 } as const;
 
+/** What a leader adds to a contact the net knows already. */
+export const CONTACT_AGAIN = { confirm: 1, update: 2, still: 3 } as const;
+
 /** Lines a group or garrison leader sends. */
 export const REPORT_KINDS = [
   "join", // first report: who and where they are
@@ -46,7 +49,7 @@ export const REPORT_KINDS = [
   "skip", // cannot get to a point of the route, leaves it out (re, leg)
   "stuck", // cannot get there (re)
   "clear", // search finished without contact (re)
-  "contact", // enemy seen (cid = the leader's own number for this contact)
+  "contact", // enemy seen (nid = the contact on the net, rep = what is new about it)
   "casualty",
   "fire", // under fire
   "arty", // under artillery fire
@@ -119,8 +122,15 @@ export interface OpforData {
   /** joined: gid of the squad that is no more, and what its last man is */
   who?: number;
   role?: string;
-  /** contact */
+  /** contact: the leader's own number for it */
   cid?: number;
+  /**
+   * contact: its number on the net, the same for every squad that sees it (since 2026-12-30). The
+   * other fields are then what stands on the net, which may be another leader's word.
+   */
+  nid?: number;
+  /** contact with a nid: missing or 0 = new, else CONTACT_AGAIN */
+  rep?: number;
   ct?: string; // inf | car | apc | tank
   cv?: string; // what vehicle it is, written like vn
   cn?: number; // how many he thinks they are
@@ -193,7 +203,7 @@ export interface OpforEntry {
   data: OpforData;
 }
 
-/** What the PL marked on his own map: "g:<gid>" lost, "c:<gid>:<cid>" dismissed. */
+/** What the PL marked on his own map: "g:<gid>" lost, "c:<gid>:<cid>" dismissed, gid 0 = a contact of the whole net. */
 export interface OpforMark {
   key: string;
   at: number;

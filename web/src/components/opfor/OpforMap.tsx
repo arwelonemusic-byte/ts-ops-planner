@@ -7,6 +7,7 @@ import MapClient from "@/components/MapClient";
 import { useT } from "@/components/LanguageProvider";
 import { HOUSE_SVG, contactSymbol, cornerSvg, groupSymbol, roeSvg, troubleColor } from "@/components/opfor/icons";
 import { OpforBubbles, type Insets } from "@/components/opfor/OpforBubbles";
+import { OpforContactLines } from "@/components/opfor/OpforContactLines";
 import { OpforGarrisonArea } from "@/components/opfor/OpforGarrisonArea";
 import { OpforMarkerLayer, type OwnMarkerProps } from "@/components/opfor/OpforMarkerLayer";
 import { OpforPosts } from "@/components/opfor/OpforPosts";
@@ -167,6 +168,7 @@ function OpforLayer({ log, inset, picture, now, ago, selection, onSelect, draft,
   return (
     <>
       <OpforGarrisonArea groups={groups} />
+      <OpforContactLines contacts={shown} byId={picture.byId} />
       <OpforMarkerLayer {...own} interactive={interactive} />
       {showPosts && picture.posts.length > 0 && <OpforPosts posts={picture.posts} groups={groups} />}
       {shown.map((c) => (

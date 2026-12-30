@@ -73,6 +73,8 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `lonecut` | When he finds no way to two squads he says so, once, and stays under command | `TS_OpforRegroup.c`, movement |
 | `loneoff` | After `/opforpl off` no last man runs any more, and one who has joined a squad goes away with its zone | `/opforpl off`, zones |
 | `losses` | Reports name the role of everybody who is down, and only then: dead, knocked out and up again, moved to another group, wiped out before anybody could say so | reports, losses |
+| `samecontact` | Three squads see the same enemy: one calls it out, the others confirm or correct it, and a second enemy squad 200 m away is a contact of its own. Fails with `--set opfor.contactMergeRadius=0` | contacts, `TS_OpforContactNet.c`, morale |
+| `contactrules` | Every rule by which squads share a contact, with made-up squads and fixed numbers (`AiTestbedContacts.c`). No fight, 3 minutes | `TS_OpforContactNet.c` |
 | `flank`, `flankround` | The treeline of `watch` attacked from its open end, and the same attack on the game's own all-round defence, to compare with. Not in `all` | defend |
 | `guns` | The same as `defend`, but only the game itself may man the gun. PASS means Opfor PL's own code for it (`ManGuns`) is not needed. Not in `all` | a game update |
 
@@ -80,6 +82,7 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 
 - `--stream`, or `:stream` behind one name (`orders:stream`): the AI's walking map (navmesh) is loaded piece by piece, as in Workbench and on most servers. Without it everything is loaded at once, as on the TS server (`-disableNavmeshStreaming`). The refused orders of the first playtest only showed up with streaming, so **run `orders` both ways**. With it the toolkit's patrols are missing (they do not spawn where the navmesh isn't loaded yet), so only one squad is near Provins and the other scenarios are of little use.
 - `--set key=value`: changes a TS AI setting for this run, for example `--set suppressMaxAge=30` or `--set fixFlank=false`. Repeat it for several.
+- `--set opfor.key=value`: the same for a setting of Opfor PL (`TS_Opfor/settings.json`), for example `--set opfor.contactMergeRadius=0`.
 
 The normal settings are in `ai-settings.json`, a copy of the TS server's file (2026-12-27). Refresh it when the server's settings change:
 
@@ -152,6 +155,7 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `exclude gid` | What a Game Master's "exclude" does |
 | `wake gid` | Wakes a garrison, which sleeps without players |
 | `order gid kind x z` | An order straight to the mod, past the website |
+| `contactrules` | Tries the rules of shared contacts, one `RULE` line each |
 | `join n` | A made-up player number n, an admin when n is even. What his machine would get is in the log as `[TB] TOLD n ...` |
 | `msg n text` | That player writes to the PL. `^n` and `^t` become a line break and a tab |
 | `close`, `open` | `/opforpl off` and `/opforpl` |

@@ -5,8 +5,9 @@ import { createPortal } from "react-dom";
 import L from "leaflet";
 import { useMap } from "react-leaflet";
 import { useT } from "@/components/LanguageProvider";
+import { ContactLine } from "@/components/opfor/OpforContactLines";
 import { Icon, messageLook, type MessageLook } from "@/components/opfor/icons";
-import type { OpforPicture } from "@/lib/opforState";
+import { contactKey, isQuiet, type OpforPicture } from "@/lib/opforState";
 import { wordReport } from "@/lib/opforText";
 import type { OpforEntry } from "@/lib/opforTypes";
 
@@ -28,6 +29,8 @@ interface Bubble {
   text: string;
   look: MessageLook;
   at: { x: number; z: number };
+  /** The contact it is about, where it is on the map. A line leads there while the bubble is up. */
+  contact: { x: number; z: number } | null;
 }
 interface Spot {
   dx: number;
@@ -163,13 +166,14 @@ export function OpforBubbles({
 
   const bubbles = useMemo(() => {
     const latest = new Map<number, OpforEntry>();
-    for (const e of log) if (e.dir === "net" && e.seq > from) latest.set(e.gid, e);
+    for (const e of log) if (e.dir === "net" && e.seq > from && !isQuiet(e)) latest.set(e.gid, e);
     const out: Bubble[] = [];
     for (const e of [...latest.values()].sort((a, b) => a.seq - b.seq)) {
       const g = picture.byId.get(e.gid);
       if (!g?.pos || g.gone || closed.get(e.gid) === e.seq) continue;
       const order = e.re === null ? undefined : log.find((o) => o.seq === e.re);
-      out.push({ seq: e.seq, gid: e.gid, text: unsplit(wordReport(e, g, order, locale, picture.byId.get(e.data.who ?? 0))), look: messageLook(e, order), at: g.pos });
+      const contact = (e.kind === "contact" && picture.contacts.find((c) => c.key === contactKey(e) && !c.dismissed)) || null;
+      out.push({ seq: e.seq, gid: e.gid, text: unsplit(wordReport(e, g, order, locale, picture.byId.get(e.data.who ?? 0))), look: messageLook(e, order), at: g.pos, contact });
     }
     return out;
   }, [log, picture, closed, from, locale]);
@@ -181,18 +185,23 @@ export function OpforBubbles({
     inset,
   );
 
-  return createPortal(
-    bubbles.map((b) => (
-      <BubbleView
-        key={b.seq}
-        b={b}
-        spot={spots.get(b.seq)!}
-        passive={passive}
-        onOpen={() => onOpen(b.gid)}
-        onDone={() => setClosed((m) => new Map(m).set(b.gid, b.seq))}
-      />
-    )),
-    host.el,
+  return (
+    <>
+      {bubbles.map((b) => b.contact && <ContactLine key={b.seq} from={b.at} to={b.contact} />)}
+      {createPortal(
+        bubbles.map((b) => (
+          <BubbleView
+            key={b.seq}
+            b={b}
+            spot={spots.get(b.seq)!}
+            passive={passive}
+            onOpen={() => onOpen(b.gid)}
+            onDone={() => setClosed((m) => new Map(m).set(b.gid, b.seq))}
+          />
+        )),
+        host.el,
+      )}
+    </>
   );
 }
 

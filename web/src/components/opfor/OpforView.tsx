@@ -788,6 +788,7 @@ export default function OpforView({ code, token }: { code: string; token: string
           host={picture.byId.get(group?.joined ?? 0) ?? null}
           contact={contact}
           contactBy={contact ? (picture.byId.get(contact.gid) ?? null) : null}
+          contactOthers={contact ? contact.others.flatMap((gid) => picture.byId.get(gid) ?? []) : []}
           now={now}
           since={since}
           placing={placing}

@@ -1,16 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { ImageOverlay, useMap } from "react-leaflet";
+import { useMemo } from "react";
+import { ImageOverlay } from "react-leaflet";
 import type { LatLngBoundsExpression } from "leaflet";
+import { useNearSymbol } from "@/components/opfor/useNearSymbol";
 import type { OpforGroup } from "@/lib/opforState";
 
 /** Metres a single soldier's patch reaches, as the sigma of a bell curve. */
 const SPREAD = 38;
 const MARGIN = SPREAD * 3;
 const METRES_PER_PIXEL = 4;
-/** Half the symbol: the pointer is on it. */
-const REACH_PX = 18;
 const RED = [229, 40, 28];
 
 /** Opacity at a place: 1 man about a third, 5 men in one house most of it, never opaque. */
@@ -50,35 +49,15 @@ function draw(area: number[]): { url: string; bounds: LatLngBoundsExpression } |
 
 /**
  * Where the men of a garrison were at its first report, while the pointer is on
- * its symbol; gone once the PL marks the garrison as lost. Goes by
- * the distance to the symbol, not by its mouse events: markers are drawn anew
- * with every report and don't take the mouse while an order is put together,
- * which is just when the PL wants to know.
+ * its symbol; gone once the PL marks the garrison as lost.
  */
 export function OpforGarrisonArea({ groups }: { groups: OpforGroup[] }) {
-  const map = useMap();
-  const [gid, setGid] = useState<number | null>(null);
+  const symbols = useMemo(
+    () => groups.flatMap((g) => (g.area && g.pos && !g.gone && !g.lost ? [{ key: g.gid, x: g.pos.x, z: g.pos.z }] : [])),
+    [groups],
+  );
+  const gid = useNearSymbol(symbols);
   const area = groups.find((g) => g.gid === gid && !g.lost && !g.gone)?.area ?? null;
-
-  useEffect(() => {
-    const box = map.getContainer();
-    const towns = groups.filter((g) => g.area && g.pos && !g.gone && !g.lost);
-    const move = (e: PointerEvent) => {
-      const r = box.getBoundingClientRect();
-      const near = towns.find((g) => {
-        const p = map.latLngToContainerPoint([g.pos!.z, g.pos!.x]);
-        return Math.hypot(p.x - (e.clientX - r.left), p.y - (e.clientY - r.top)) <= REACH_PX;
-      });
-      setGid(near?.gid ?? null);
-    };
-    const leave = () => setGid(null);
-    box.addEventListener("pointermove", move);
-    box.addEventListener("pointerleave", leave);
-    return () => {
-      box.removeEventListener("pointermove", move);
-      box.removeEventListener("pointerleave", leave);
-    };
-  }, [map, groups]);
 
   const picture = useMemo(() => (area ? draw(area) : null), [area]);
   return picture && <ImageOverlay key={picture.url} url={picture.url} bounds={picture.bounds} interactive={false} zIndex={5} />;

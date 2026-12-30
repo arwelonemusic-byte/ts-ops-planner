@@ -20,6 +20,8 @@
 // "admin <text>" is a message from an admin in the game, "admins 0" lets them all leave (nobody
 // answers the PL's messages then), "admins old" plays a mod that knows no messages.
 // "posts 80" sends that many more fortifications and guns.
+// "also 1'2" lets it see the player squad closest to it now, whatever the distance: known contacts are
+// confirmed, corrected or passed over in silence.
 // "reinforce" lets another squad arrive, which checks in on the radio.
 // "morale 1'2 20" sets a unit's morale (0-100: >=55 strong, 25-54 shaken, <25 broken).
 // "battery off" / "battery on" silences/restores Hammer (destroyed mortar), "battery rounds <n>" sets HE pool.
@@ -199,8 +201,36 @@ function report(g, kind, make, re = null, wait = null) {
   sec += Math.max(0, (g.leaderDownUntil - Date.now()) / 1000) * speed;
   later(sec, () => {
     if (g.men <= 0 || g.gone || g.host) return;
-    send(kind, g, make(), re);
+    const data = make();
+    if (data) send(kind, g, data, re);
   });
+}
+
+/** What stands on the net about each player squad, as in TS_OpforContactNet.c but simpler: he knows which is which. */
+const net = new Map();
+let nextNid = 1;
+const size = (n) => (n <= 2 ? 0 : n <= 5 ? 1 : n <= 12 ? 2 : 3);
+/** What he adds to it: null = nothing the others haven't said. */
+function tell(g, foe, said) {
+  const now = Date.now();
+  const known = net.get(foe);
+  if (!known || now - known.at > 600_000 / speed) {
+    const fresh = { nid: nextNid++, said, by: g, spoke: new Set([g]), at: now };
+    net.set(foe, fresh);
+    return { ...said, nid: fresh.nid };
+  }
+  const mine = known.by === g;
+  const held = !mine && known.by.men > 0 && dist(known.by, foe) < 350;
+  const better = !held || said.err <= known.said.err;
+  const moved = dist(said, known.said) > Math.max(50, mine ? 0 : known.said.err);
+  const more = !held && size(said.cn) !== size(known.said.cn);
+  const rep = better && (moved || more) ? 2 : !known.spoke.has(g) ? 1 : now - known.at >= 180_000 / speed ? 3 : 0;
+  if (!rep) return null;
+  if (rep === 2) known.said = said;
+  if (rep === 2 || !held) known.by = g;
+  known.spoke.add(g);
+  known.at = now;
+  return { ...known.said, act: said.act, cid: said.cid, nid: known.nid, rep };
 }
 
 function seeEnemy(g) {
@@ -226,11 +256,12 @@ function seeEnemy(g) {
         : curLvl === 1
           ? Math.max(foe.men + 1, Math.round(foe.men * rnd(1.3, 2.0)))
           : Math.max(1, Math.round(foe.men * rnd(0.7, 1.15)));
-    return {
-      ...here(g), cid: g.cid, ct: "inf", cn: count, err,
+    const line = tell(g, foe, {
+      cid: g.cid, ct: "inf", cn: count, err,
       x: Math.round(foe.x + rnd(-err, err)), z: Math.round(foe.z + rnd(-err, err)),
       act: g.roe === "red" ? "hold" : "engage",
-    };
+    });
+    return line && { ...here(g), ...line };
   }, null, rnd(8, 15));
   later(120, () => { g.contactPending = false; });
 }
@@ -649,7 +680,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     report(g, "ride", () => ({ ...here(g), vn: g.vn }));
   } else if (cmd === "car") {
     const [ct, cv] = [["car", "#AR-Vehicle_M1025_M2_Name"], ["apc", "#AR-Vehicle_LAV25_Name"], ["tank", "#WCS-Vehicle_M1A1_TUSK_Name"], ["apc", undefined]][g.cars = ((g.cars ?? -1) + 1) % 4];
-    report(g, "contact", () => ({ ...here(g), cid: ++g.cid, ct, cv, err: 30, x: Math.round(g.x + 250), z: Math.round(g.z + 60 * g.cars), act: "engage" }));
+    report(g, "contact", () => ({ ...here(g), cid: ++g.cid, nid: nextNid++, ct, cv, err: 30, x: Math.round(g.x + 250), z: Math.round(g.z + 60 * g.cars), act: "engage" }));
+  } else if (cmd === "also") {
+    Object.assign(g, { contactPending: false, contactAt: 0 });
+    seeEnemy(g);
   } else if (cmd === "arty") {
     g.morale = Math.max(0, g.morale - 8);
     report(g, "arty", () => here(g));
