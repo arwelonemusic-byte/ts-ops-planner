@@ -394,7 +394,8 @@ def stop_tree(proc):
 class Ground:
     """What all servers of a batch share: website, proxy, mods. Stops only what it started itself."""
 
-    def __init__(self):
+    def __init__(self, near=False):
+        self.near = near  # the mission's areas spawn only when players come near
         self.procs = []
         self.junction = None
         self.lock = None
@@ -460,7 +461,7 @@ class Ground:
 
     def mods(self):
         ADDONS.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["node", "build-mission.mjs", str(BUILDER), str(ADDONS / "AiTestbedMission")], cwd=HERE, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["node", "build-mission.mjs", str(BUILDER), str(ADDONS / "AiTestbedMission")], cwd=HERE, check=True, stdout=subprocess.DEVNULL, env={**os.environ, **({"TESTBED_NEAR": "1"} if self.near else {})})
         shutil.copytree(HERE / "addon", ADDONS / "AiTestbed", dirs_exist_ok=True)
         link = ADDONS / BETTER_MARKERS
         if not link.exists():
@@ -744,7 +745,10 @@ def batch(work, jobs):
                 say(f"broke down: {type(e).__name__}: {e}")
                 results[index] = ("BROKEN", False)
 
-    with Ground():
+    near = {getattr(scenario, "near_mission", False) for _, scenario, _, _ in work}
+    if len(near) > 1:
+        raise TestbedError("nearmission needs a mission of its own: run it alone")
+    with Ground(near.pop()):
         threads = [threading.Thread(target=worker) for _ in range(count)]
         for thread in threads:
             thread.start()

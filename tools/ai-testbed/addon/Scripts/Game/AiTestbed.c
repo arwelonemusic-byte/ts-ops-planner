@@ -70,6 +70,17 @@ modded class TS_OpforComponent
 		return super.FindRelay(playerId);
 	}
 
+	//! 0 = as the mission says, 1 = areas spawn when players come near. Counts from the next /opforpl on.
+	static int s_iTestbedNear;
+
+	override protected bool IsSpawningAllAreas()
+	{
+		if (s_iTestbedNear == 1)
+			return false;
+
+		return super.IsSpawningAllAreas();
+	}
+
 	override void QueueOut(string kind, int gid, int re, string data)
 	{
 		super.QueueOut(kind, gid, re, data);
@@ -175,6 +186,25 @@ modded class TS_OpforZones
 		{
 			observers.Insert(player);
 		}
+	}
+}
+
+//------------------------------------------------------------------------------
+//! The game's own spawning and despawning of areas sees the made-up players, too
+modded class SCR_ScenarioFrameworkSystem
+{
+	override void CheckDistance()
+	{
+		if (TS_OpforZones.s_aTestbedPlayers.IsEmpty())
+		{
+			super.CheckDistance();
+			return;
+		}
+
+		m_aObservers.Clear();
+		m_aObservers.InsertAll(TS_OpforZones.s_aTestbedPlayers);
+		DynamicSpawn();
+		DynamicDespawn();
 	}
 }
 
@@ -456,6 +486,7 @@ class AiTestbed
 			case "car":      SpawnCar(x, z); break;
 			case "shell":    DropShell(x, z); break;
 			case "player":   TS_OpforZones.s_aTestbedPlayers.Insert(Vector(x, 0, z)); break;
+			case "near":     TS_OpforComponent.s_iTestbedNear = w[1].ToInt(); break;
 			case "noplayer": TS_OpforZones.s_aTestbedPlayers.Clear(); break;
 			case "close":    TS_OpforComponent.s_Instance.Close_S(); break;
 			case "open":     Log("LINK " + TS_OpforComponent.s_Instance.Open_S()); break;

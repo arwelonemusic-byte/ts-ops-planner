@@ -67,6 +67,8 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `thirdside` | Squads of a side that fights the PL's (FIA) never come under him, placed before the zones are populated or later, and his own squads report them as contacts. Once both sides are friends he gets them, and as latecomers they check in | finding and sorting groups, factions |
 | `defences` | The list of fortifications and guns for the PL's map: everything of the enemy there once, with the right place and bearing, nothing of the players' side, and the same list after guns were lost and after a second `/opforpl` | finding fortifications, new props |
 | `vehicles` | Crews and contacts have the name of their vehicle in the reports. A crew that gets out for good says so without being asked, and takes orders for a squad on foot from then on | reports, vehicles |
+| `near` | With the mission's setting off (`TS_OpforPlSettingsComponent`, toolkit) an area only spawns when players come near it and then stays. Its groups turn up without a radio line, reinforcements still check in | zones, first reports |
+| `nearmission` | The same with the checkbox switched off in the mission itself, and the area's fortifications on the PL's map only then. Runs alone (the mission is built for it), not in `all` | the toolkit's component, prepared positions |
 | `messages` | Messages between the PL and the admins arrive letter by letter in both directions, only admins get them, a later admin gets the history. Every player learns once that a PL is there. With made-up players, so the dialog and the hints are not seen | messages, the poll's JSON, who is told what |
 | `lone` | The last man of a squad takes orders like any squad. Told to flee and regroup he runs to the closest one and joins it, another order calls him back; that squad keeps its order and counts its losses right. One who dies on the way is never heard of, one with nobody to join says that he can't | `TS_OpforRegroup.c`, reports, losses |
 | `lonehunt` | The same man follows a squad that is on the move, and picks another one when his is wiped out | `TS_OpforRegroup.c`, movement |
@@ -151,7 +153,8 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `costvars`, `costs gid file`, `path gid` | For squads that follow roads (board #62): prints the field names of the engine's ground cost config, sets a config from the profile on a squad, prints the way it has planned |
 | `setting key value` | Changes a TS AI setting in the running mission, as a Game Master does |
 | `noguns` | Opfor PL stops seating gunners, to see what the game does by itself |
-| `player x z`, `noplayer` | Opfor PL treats that place as if a player stood there (for `/opforpl off`), or no longer |
+| `player x z`, `noplayer` | A player stands there as far as Opfor PL and the game's spawning of areas are concerned, or no longer |
+| `near 1` | From the next `open` on areas only spawn when players come near, as with the mission's setting off |
 | `exclude gid` | What a Game Master's "exclude" does |
 | `wake gid` | Wakes a garrison, which sleeps without players |
 | `order gid kind x z` | An order straight to the mod, past the website |

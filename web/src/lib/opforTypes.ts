@@ -60,6 +60,7 @@ export const REPORT_KINDS = [
   "msg", // an admin wrote to the PL (text, from), gid 0. Not a soldier, see lib/opforMessages.ts
   "posts", // fortifications and static weapons of his side (gid 0), only for the map
   "joined", // the last man of another squad is with them now (who, role)
+  "areas", // when the mission's areas spawn (gid 0, near), not shown in the log
   "battery", // artillery battery capabilities and current pool/cooldown (gid 0), not shown in the log
   "strike_ack", // Hammer: roger, stand by (gid 0, re)
   "strike_shot", // Hammer: rounds complete, ETA (gid 0, re, eta, rem, cd)
@@ -100,8 +101,10 @@ export interface OpforData {
   no?: number;
   /** join: 1 = mans a fortification. Reports like any group, but only answers questions. */
   fix?: number;
-  /** join: 1 = there from the start. It appears on the map without a radio line. */
+  /** join: 1 = there from the start, or in an area that has only now been spawned. It appears on the map without a radio line. */
   start?: number;
+  /** areas: 1 = an area only spawns when players come near it */
+  near?: number;
   /** Every report of a group (before 2026-12-29 only join and sitrep): 1 = in a vehicle */
   veh?: number;
   /** That vehicle, a string key, several of them or plain text (vehicleName). In a "ride" with veh 0 the one they left. */

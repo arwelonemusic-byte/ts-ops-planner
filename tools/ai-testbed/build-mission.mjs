@@ -155,6 +155,11 @@ files[ao] += `\nGenericEntity AreaCrews : "{C72F956E4AC6A6E7}Prefabs/Systems/Sce
  }
 }
 `;
+// `nearmission`: the checkbox of the toolkit's component switched off, as a mission maker does it
+if (process.env.TESTBED_NEAR) {
+  const layer = Object.keys(files).find((f) => /GameModeSF\.et" \{\s+components \{/.test(files[f]));
+  files[layer] = files[layer].replace(/(GameModeSF\.et" \{\s+components \{\n)/, `$1  TS_OpforPlSettingsComponent "{6BD9A4CF1127BBC3}" {\n   m_bSpawnAllAreas 0\n  }\n`);
+}
 if (existsSync(target)) rmSync(target, { recursive: true });
 for (const [rel, text] of Object.entries(files)) {
   const abs = join(target, ...rel.split("/"));

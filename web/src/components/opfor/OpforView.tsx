@@ -62,6 +62,8 @@ function placeOf(e: OpforEntry): { x: number; z: number } | null {
 
 /** After the first group has reported in, the rest follow within about this long. */
 const ARRIVING_MS = 45_000;
+/** So long he is told how many groups he got when players came near another area. */
+const NEW_TROOPS_MS = 30_000;
 /** The game stops polling 20 s after /opforpl off. A link later than this means it was opened again. */
 const REOPENED_MS = 30_000;
 
@@ -76,7 +78,7 @@ export default function OpforView({ code, token }: { code: string; token: string
   const picture = useMemo(() => buildPicture(log, marks), [log, marks]);
   /** What was said on the net. Positions, battery config, unlocked crews and who was there from the start only change the map. */
   const talk = useMemo(
-    () => log.filter((e) => !["posts", "battery", "unlock"].includes(e.kind) && !(e.kind === "join" && e.data.start === 1)),
+    () => log.filter((e) => !["posts", "battery", "areas", "unlock"].includes(e.kind) && !(e.kind === "join" && e.data.start === 1)),
     [log],
   );
   const [picked, setPicked] = useState<Selection>(null);
@@ -550,7 +552,9 @@ export default function OpforView({ code, token }: { code: string; token: string
   const closed = picture.closed && !reopened;
   const waiting = !closed && (picture.groups.length === 0 || reopened);
   const firstAt = picture.groups.reduce((min, g) => Math.min(min, g.joinedAt), Infinity);
-  const arriving = !waiting && !picture.closed && now - firstAt < ARRIVING_MS;
+  const arriving = !picture.near && !waiting && !picture.closed && now - firstAt < ARRIVING_MS;
+  // They don't call in on the radio, so he has to hear of them some other way.
+  const fresh = picture.near ? log.filter((e) => e.kind === "join" && e.data.start === 1 && now - e.at < NEW_TROOPS_MS).length : 0;
 
   return (
     <div
@@ -725,12 +729,12 @@ export default function OpforView({ code, token }: { code: string; token: string
       {waiting && !mapUnknown && (
         <div className="absolute z-[1490] inset-0 flex items-center justify-center pointer-events-none">
           <div role="status" className={`w-[380px] px-6 py-5 flex flex-col items-center gap-3 text-center ${PANEL}`}>
-            <Spinner size={32} />
+            {picture.near && net.linkOk ? <Icon name="groups" size={32} className="text-[#f4db50]" /> : <Spinner size={32} />}
             <h1 className="text-[17px] leading-[22px] font-medium">
-              {t(net.linkOk ? "opfor.loading.title" : "opfor.loading.waitTitle")}
+              {t(!net.linkOk ? "opfor.loading.waitTitle" : picture.near ? "opfor.near.title" : "opfor.loading.title")}
             </h1>
             <p className="text-[13px] leading-[19px] text-white/75">
-              {t(net.linkOk ? "opfor.loading.body" : "opfor.loading.waitBody")}
+              {t(!net.linkOk ? "opfor.loading.waitBody" : picture.near ? "opfor.near.body" : "opfor.loading.body")}
             </p>
           </div>
         </div>
@@ -780,6 +784,8 @@ export default function OpforView({ code, token }: { code: string; token: string
           <Notice icon="hot" ink="#f4db50" title={t("opfor.closed")} />
         ) : picture.released ? (
           <Notice icon="hot" ink="#f4db50" title={t("opfor.released")} />
+        ) : fresh > 0 ? (
+          <Notice icon="groups" ink="#f4db50" title={t("opfor.near.fresh", { n: fresh })} />
         ) : (
           arriving && <Notice icon={null} ink="#f4db50" title={t("opfor.arriving", { n: picture.groups.length })} />
         )}

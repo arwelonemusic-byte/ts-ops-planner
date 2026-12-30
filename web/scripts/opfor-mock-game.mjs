@@ -25,6 +25,8 @@
 // "reinforce" lets another squad arrive, which checks in on the radio.
 // "morale 1'2 20" sets a unit's morale (0-100: >=55 strong, 25-54 shaken, <25 broken).
 // "battery off" / "battery on" silences/restores Hammer (destroyed mortar), "battery rounds <n>" sets HE pool.
+// Pass --near for a mission whose areas only spawn when players come near: the map starts empty, "area"
+// brings the next few groups.
 // Pass --no-arty to simulate a mission without enemy artillery.
 //
 // Credentials: PLANNER_USER / PLANNER_PASS from the environment, else from
@@ -42,6 +44,7 @@ const baseUrl = (urlIdx >= 0 ? args[urlIdx + 1] : "http://localhost:3000").repla
 const speed = args.includes("--fast") ? 4 : 1;
 const quiet = args.includes("--quiet");
 const noArty = args.includes("--no-arty");
+const near = args.includes("--near");
 let code = args.find((a, i) => !a.startsWith("--") && (urlIdx < 0 || i !== urlIdx + 1));
 
 function envFromFiles(name) {
@@ -598,6 +601,8 @@ function join(g, fromStart) {
 }
 
 newInvite();
+const asleep = near ? groups.splice(0) : [];
+if (near) send("areas", null, { near: 1 });
 for (const g of groups) join(g, true);
 sendBattery();
 later(8, () => sendPositions(POSITIONS));
@@ -637,6 +642,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     groups.push(group([5, n], 6600, 7200 + n * 60, 6, { called: "#AR-Group_Squad", kit: SQUAD }));
     join(groups.at(-1), false);
     return console.log(`  ${groups.at(-1).name} has arrived`);
+  }
+  if (cmd === "area") {
+    const woken = asleep.splice(0, 5);
+    groups.push(...woken);
+    for (const it of woken) join(it, true);
+    return console.log(`  ${woken.length} groups more, ${asleep.length} still asleep`);
   }
   if (cmd === "posts") return sendPositions(somePositions(Number(who) || 5));
   if (cmd === "battery") {

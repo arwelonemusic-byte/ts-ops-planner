@@ -147,6 +147,8 @@ export interface OpforPicture {
   battery: OpforBattery | null;
   /** Order seq → state, for the log. */
   orderStates: Map<number, OrderState>;
+  /** The mission spawns its areas only when players come near: his groups turn up bit by bit. */
+  near: boolean;
   /** The game closed the net (/opforpl off). */
   closed: boolean;
   /** When it did, null while it is open. */
@@ -251,6 +253,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   let closed = false;
   let closedAt: number | null = null;
   let released = false;
+  let near = false;
 
   const setOrder = (g: OpforGroup | undefined, seq: number | null, next: OrderState) => {
     if (seq === null) return;
@@ -316,7 +319,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
     if (closed) {
       // A new /opforpl after an "off": the game counts its groups anew, and
       // nobody from before will ever answer again.
-      closed = released = false;
+      closed = released = near = false;
       closedAt = null;
       byId.clear();
       contacts.clear();
@@ -325,6 +328,10 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
       state.battery = null;
     }
     const d = e.data;
+    if (e.kind === "areas") {
+      near = d.near === 1;
+      continue;
+    }
     if (e.kind === "posts") {
       posts.push(...readPosts(d.posts));
       continue;
@@ -514,7 +521,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   const groups = [...byId.values()].sort(
     (a, b) => Number(a.garrison) - Number(b.garrison) || a.c - b.c || a.p - b.p || a.s - b.s || a.gid - b.gid,
   );
-  return { groups, contacts: [...contacts.values()], byId, posts, battery: state.battery, orderStates, closed, closedAt, released };
+  return { groups, contacts: [...contacts.values()], byId, posts, battery: state.battery, orderStates, near, closed, closedAt, released };
 }
 
 /** 1 = just heard, falling to `floor` after `fullMs`. */

@@ -102,6 +102,7 @@ const INT_FIELDS: Record<string, [number, number]> = {
   veh: [0, 1],
   fix: [0, 1],
   start: [0, 1],
+  near: [0, 1],
   side: [1, 8],
   no: [1, 99],
   px: [0, COORD_MAX],

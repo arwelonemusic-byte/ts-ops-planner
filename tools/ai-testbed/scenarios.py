@@ -1326,6 +1326,135 @@ class Vehicles:
         return out
 
 
+class Near:
+    name = "near"
+    about = "with the mission's setting off an area only spawns when players come near it, and then stays; its groups and fortifications turn up without a radio line, reinforcements still check in"
+    minutes = 14
+    zero = "opened with the setting off"
+    # Despawn range 800 m: from each of these places exactly one area is within it
+    PROVINS, BY_PROVINS = (5486, 6087), (5400, 6800)
+    WILD, BY_WILD = (6286, 6050), (6980, 6100)
+    NEST = (6436, 6110)
+    RANGE = 800
+
+    def play(self, tb):
+        tb.wait(60)  # garrisons and the areas spawned last
+        tb.data["all"] = len(self._joins(tb))
+        tb.cmd("close")
+        tb.wait(40)  # nobody near: all areas are emptied
+        tb.data["empty"] = self._count(tb)
+        tb.cmd("near", 1)
+        link = tb.log.link
+        tb.mark(self.zero)
+        tb.cmd("open")
+        tb.wait_for("the mode is open again", lambda: tb.log.link != link, 20)
+        tb.new_link(tb.log.link)
+        tb.wait(60)
+        tb.data["alone"] = self._count(tb)
+
+        tb.mark("players near Provins")
+        tb.cmd("player", *self.BY_PROVINS)
+        tb.wait(110)
+        tb.data["first"] = self._count(tb)
+        tb.mark("players gone")
+        tb.cmd("noplayer")
+        tb.cmd("player", 1000, 12000)  # somewhere, or the game doesn't look at all
+        tb.wait(60)
+        tb.data["left"] = self._count(tb)
+        squad = next(r["g"] for r in self._joins(tb, "players near Provins") if r["data"].get("gk") == "group" and not r["data"].get("fix"))
+        x, z = tb.place(squad)
+        tb.data["order"] = tb.order(squad, "move", x=x + 60, z=z)
+        tb.wait_answer(tb.data["order"], ("ack", "refuse"), 60)
+
+        tb.mark("reinforcements")
+        tb.cmd("fiafriends")
+        tb.cmd("fia", 4500, 8000)
+        tb.wait(60)
+        tb.mark("players near the wood")
+        tb.cmd("noplayer")
+        tb.cmd("player", *self.BY_WILD)
+        tb.wait(130)
+        tb.mark("closed")
+        tb.cmd("noplayer")
+        tb.cmd("close")
+        tb.wait(45)
+        tb.data["closed"] = self._count(tb)
+
+    def _count(self, tb):
+        done = len(tb.log.update().counts)
+        tb.cmd("count")
+        tb.wait_for("the count", lambda: len(tb.log.counts) > done, 20)
+        return tb.log.counts[-1][1]
+
+    def _joins(self, tb, since=None, until=None):
+        """Without those of `crews`: their area has no dynamic despawn, they are always there."""
+        t0, t1 = tb.marks.get(since, 0), tb.marks.get(until, 10**9)
+        return [r for r in tb.log.update().reports if r["kind"] == "join" and t0 <= r["t"] < t1 and distance(r["data"]["px"], r["data"]["pz"], *Crews.NEST) > 600]
+
+    def check(self, tb):
+        d, zero = tb.data, tb.marks[self.zero]
+        out = [("at first the PL has every area", d["all"] >= 15, f"{d['all']} groups and garrisons")]
+        told = [r["data"].get("near") for r in tb.log.reports if r["kind"] == "areas" and r["t"] >= zero]
+        out.append(("the page is told that areas come later", told == [1], str(told)))
+        # The game leaves crews of vehicles where they are when it empties an area
+        early = [r for r in self._joins(tb, self.zero, "players near Provins") if not r["data"].get("veh")]
+        out.append(("nobody spawns while no player is near", d["alone"] <= d["empty"] and not early, f"{d['alone']} men, {d['empty']} with the mode off, {len(early)} groups"))
+        for what, until, place in (("players near Provins", "reinforcements", self.PROVINS), ("players near the wood", "closed", self.WILD)):
+            got = self._joins(tb, what, until)
+            far = [round(distance(r["data"]["px"], r["data"]["pz"], *place)) for r in got]
+            out.append((f"{what}: the PL gets that area only", len(got) >= 2 and max(far) <= 450, f"{len(got)} groups, {far} m from its centre"))
+            loud = [r["g"] for r in got if r["data"].get("start") != 1]
+            out.append((f"{what}: they appear without a radio line", not loud, f"{len(loud)} check in"))
+        out.append(("they stay once the players have left", d["first"] > d["alone"] and d["left"] >= d["first"] - 1, f"{d['first']} men, later {d['left']}"))
+        said = [r["kind"] for r in tb.answers(d["order"])]
+        out.append(("and still take orders", "ack" in said, str(said)))
+        more = self._joins(tb, "reinforcements", "players near the wood")
+        out.append(("reinforcements check in", len(more) == 1 and not more[0]["data"].get("start"), str([(r["g"], r["data"].get("start", 0)) for r in more])))
+        flat = [(r["t"], n) for r in tb.log.reports if r["kind"] == "posts" and r["t"] >= zero for n in [r["data"]["posts"]]]
+        nest = [t for t, p in flat for i in range(0, len(p), 4) if distance(p[i + 1], p[i + 2], *self.NEST) <= 8]
+        # The list survives /opforpl off: the first one had it already
+        out.append(("the nest in the wood is on his map", bool(nest), f"{len(nest)} times"))
+        out.append(("after /opforpl off they are gone again", d["closed"] <= d["empty"] + 9, f"{d['closed']} men"))
+        return out
+
+
+class NearMission(Near):
+    name = "nearmission"
+    about = "the same with the checkbox switched off in the mission itself: only the areas near the player are there from the start (runs alone, the mission is built for it)"
+    minutes = 8
+    extra = True
+    near_mission = True
+    zero = "all near have reported in"
+    PLAYER = (5486, 6087)
+    early = ["player 5486 6087"]
+
+    def play(self, tb):
+        tb.wait(60)
+        tb.mark(self.zero)
+        tb.wait(60)
+        tb.mark("players near the wood")
+        tb.cmd("noplayer")
+        tb.cmd("player", *self.BY_WILD)
+        tb.wait(170)
+
+    def check(self, tb):
+        got = self._joins(tb, None, "players near the wood")
+        far = sorted(round(distance(r["data"]["px"], r["data"]["pz"], *self.PLAYER)) for r in got)
+        out = [("the page is told that areas come later", [r["data"].get("near") for r in tb.log.reports if r["kind"] == "areas"] == [1], "")]
+        out.append(("only areas within 800 m of the player spawn", len(got) >= 4 and max(far) <= self.RANGE + 450, f"{len(got)} groups, {far} m away"))
+        later = self._joins(tb, "players near the wood")
+        out.append(("the wood follows when the players get there, without a radio line", len(later) >= 2 and all(r["data"].get("start") for r in later), f"{len(later)} groups"))
+        t0 = tb.marks["players near the wood"]
+        off = {False: [], True: []}
+        for r in tb.log.reports:
+            if r["kind"] == "posts":
+                p = r["data"]["posts"]
+                off[r["t"] >= t0] += [round(distance(p[i + 1], p[i + 2], *self.NEST)) for i in range(0, len(p), 4)]
+        out.append(("its nest is not on his map before that", min(off[False], default=999) > 60, f"{len(off[False])} positions known by then"))
+        out.append(("and is afterwards", min(off[True], default=999) <= 8, f"{len(off[True])} more, {off[True]} m from the nest"))
+        return out
+
+
 class Messages:
     name = "messages"
     about = "messages between the PL and the admins arrive letter by letter, only admins get them, and players learn once that there is a PL"
@@ -1739,7 +1868,7 @@ class LoneOff:
         out.append(("that is the one who had joined it", ids == {d["joiner"]} or None, f"{ids}, he is {d['joiner']}"))
         late = [r["kind"] for r in tb.log.reports if r["t"] > off + 1 and r["kind"] != "closed"]
         out.append(("nobody reports anything", not late, str(late)))
-        out.append(("everybody goes away with the zones, he too", tb.log.counts[-1][1] == 0 and tb.log.counts[0][1] > 0, str([n for _, n in tb.log.counts])))
+        out.append(("everybody goes away with the zones, he too", tb.log.counts[-1][1] == 15 < tb.log.counts[0][1], "15 of `crews` always stay: " + str([n for _, n in tb.log.counts])))
         return out
 
 
@@ -2098,5 +2227,5 @@ class ContactRules:
 
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale, SameContact, ContactRules)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Near, NearMission, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale, SameContact, ContactRules)
 }
