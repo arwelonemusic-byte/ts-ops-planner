@@ -54,11 +54,13 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `route` | A move over several points reports each of them. A patrol goes round at a walk and holds at the end of its round after `/opforpl off` | movement, waypoints, reports |
 | `stuck` | Patrols keep going through a narrow gap in Provins | movement, waypoints |
 | `detour` | The way round a lake leads away from the target for minutes, and nobody is taken for stuck | movement, waypoints |
+| `roads` | Only measures: the way a squad plans to the same four places with the game's ground costs and with others, and how much of it is on roads | navmesh costs, movement |
 | `nowhere` | From an island there is no way to the target: they report that they can't get there | movement, waypoints |
 | `removed` | Men of a squad on "return fire" are deleted, as by a Game Master: no script error, everybody else goes on | ROE, reports |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
 | `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders. Garrisons say where their men are | finding and sorting groups |
-| `crews` | A team placed in a nest without a waypoint and a lone gunner on a tripod are fixed positions, a squad next to them and a patrol that starts there are free. Garrisons stay small and have names of their own | finding and sorting groups, garrisons |
+| `crews` | The closest group at a nest or gun is its crew: a team without a waypoint, a lone gunner on a tripod and one who sits down only after 90 s. A second team, a squad next to them and a patrol that starts there are free, a bystander 8 m from the gun is garrison. Nobody who is there from the start checks in. Garrisons stay small and have names of their own | finding and sorting groups, garrisons |
+| `thirdside` | Squads of a side that fights the PL's (FIA) never come under him, placed before the zones are populated or later, and his own squads report them as contacts. Once both sides are friends he gets them, and as latecomers they check in | finding and sorting groups, factions |
 | `defences` | The list of fortifications and guns for the PL's map: everything of the enemy there once, with the right place and bearing, nothing of the players' side, and the same list after guns were lost and after a second `/opforpl` | finding fortifications, new props |
 | `vehicles` | Crews and contacts have the name of their vehicle in the reports. A crew that gets out for good says so without being asked, and takes orders for a squad on foot from then on | reports, vehicles |
 | `messages` | Messages between the PL and the admins arrive letter by letter in both directions, only admins get them, a later admin gets the history. Every player learns once that a PL is there. With made-up players, so the dialog and the hints are not seen | messages, the poll's JSON, who is told what |
@@ -116,6 +118,10 @@ python testbed.py cmd us 5230 6360 5400 6200
 
 | Command | Effect |
 |---|---|
+| `fia x z [tox toz]` | An FIA rifle squad appears at x z and stays there, or searches around tox toz: a third side, enemy of everybody |
+| `btr x z crowd behind` | A crewed BTR-70 with a short move (behind 1 = to a place behind it), and around it nobody (0), a squad that stays (1) or one that walks away (2). `btr` logs what they do |
+| `fiafriends` | FIA and the Soviets are friends from now on |
+| `sides` | Logs the faction of each of the PL's groups and the places of all FIA men |
 | `us x z tox toz` | A US rifle squad (9 men) appears at x z and searches around tox toz |
 | `killus` | All US soldiers die at once |
 | `hideus` | All US soldiers vanish alive, 5 km away |
@@ -134,6 +140,7 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `put what x z yaw` | A `nsv`, `m2`, `mortar` or `sandbag` as a mission maker would place it. Counts for the PL's map only while the list is being made (first minute or two), so put it into `early` of the scenario |
 | `wreck x z` | Guns within 5 m of the place are gone |
 | `survey x z r` | Writes every fortification and gun around a place to the log (`SF`, `SG`, loose parts `SP`), whoever it belongs to |
+| `costvars`, `costs gid file`, `path gid` | For squads that follow roads (board #62): prints the field names of the engine's ground cost config, sets a config from the profile on a squad, prints the way it has planned |
 | `noguns` | Opfor PL stops seating gunners, to see what the game does by itself |
 | `player x z`, `noplayer` | Opfor PL treats that place as if a player stood there (for `/opforpl off`), or no longer |
 | `exclude gid` | What a Game Master's "exclude" does |

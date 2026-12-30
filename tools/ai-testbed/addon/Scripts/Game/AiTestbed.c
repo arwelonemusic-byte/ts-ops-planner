@@ -12,6 +12,8 @@
 //   TOLD <player> ...             what a made-up player's machine would get
 //   MAN k=v ...                   one soldier, every SAMPLE_SEC
 //   GROUP k=v ...                 one group, every SAMPLE_SEC
+//   FOUND men= seat= x= z=      a group is about to be sorted: does its first man sit at a gun?
+//   PATH g= n= len= straight= on= pts=   the way a group has planned, on = metres per kind of ground
 //   DOWN g= id= role=             a command killed this man or knocked him out
 //   COUNT n                       living AI soldiers on foot on the whole map
 //------------------------------------------------------------------------------
@@ -72,6 +74,24 @@ modded class TS_OpforComponent
 	{
 		super.QueueOut(kind, gid, re, data);
 		AiTestbed.Log(string.Format("REPORT %1 %2 %3 %4", gid, re, kind, data));
+	}
+}
+
+//------------------------------------------------------------------------------
+modded class TS_OpforRegistry
+{
+	override protected void Sort(notnull SCR_AIGroup group, notnull TS_OpforOrigins origins)
+	{
+		array<IEntity> men = {};
+		FindFit(group, men);
+		if (!men.IsEmpty())
+		{
+			vector pos = men[0].GetOrigin();
+			bool sits = TS_OpforUnit.FindStaticGun(men[0]) != null;
+			AiTestbed.Log(string.Format("FOUND men=%1 seat=%2 x=%3 z=%4", men.Count(), sits, Math.Round(pos[0]), Math.Round(pos[2])));
+		}
+
+		super.Sort(group, origins);
 	}
 }
 
@@ -154,6 +174,60 @@ modded class TS_OpforZones
 		foreach (vector player : s_aTestbedPlayers)
 		{
 			observers.Insert(player);
+		}
+	}
+}
+
+//------------------------------------------------------------------------------
+//! In a real mission the gunner next to his gun was seated only about a minute after the zone was
+//! populated, probably because his AI was asleep (Spray_and_Pray, 2026-12-29). Here he always waits.
+//! Without the first line the game drops the action from the mission ("Unknown class").
+[BaseContainerProps(), SCR_ContainerAIActionTitle()]
+modded class SCR_ScenarioFrameworkAIActionMoveAIIntoVehicle
+{
+	override void Init(SCR_AIGroup targetAIGroup, IEntity entity)
+	{
+		SCR_ScenarioFrameworkGetEntityByName getter = SCR_ScenarioFrameworkGetEntityByName.Cast(m_VehicleGetter);
+		// The bystander would take the free gun himself
+		if (getter && getter.m_sEntityName == "CrewsAsleep")
+		{
+			Testbed_SetAwake(targetAIGroup, false);
+			return;
+		}
+
+		if (getter && getter.m_sEntityName == "CrewsLateGun")
+		{
+			// Awake he would sit down at once: the default defend waypoint of his slot sees to that
+			Testbed_SetAwake(targetAIGroup, false);
+			AiTestbed.Log("LATE gunner waits");
+			GetGame().GetCallqueue().CallLater(Testbed_Seat, 90000, false, targetAIGroup, entity);
+			return;
+		}
+
+		super.Init(targetAIGroup, entity);
+	}
+
+	protected void Testbed_Seat(SCR_AIGroup group, IEntity entity)
+	{
+		if (!group)
+			return;
+
+		Testbed_SetAwake(group, true);
+		AiTestbed.Log("LATE gunner may sit down");
+		super.Init(group, entity);
+	}
+
+	protected void Testbed_SetAwake(notnull SCR_AIGroup group, bool awake)
+	{
+		array<AIAgent> agents = {};
+		group.GetAgents(agents);
+		agents.Insert(group);
+		foreach (AIAgent agent : agents)
+		{
+			if (awake)
+				agent.ActivateAI();
+			else
+				agent.DeactivateAI();
 		}
 	}
 }
@@ -244,6 +318,11 @@ class AiTestbed
 	protected static const float FRIEND_M = 20;
 	protected static const string COMMANDS = "$profile:cmds.txt";
 	protected static const ResourceName US_SQUAD = "{DDF3799FA1387848}Prefabs/Groups/BLUFOR/Group_US_RifleSquad.et";
+	protected static const ResourceName FIA_SQUAD = "{CE41AF625D05D0F0}Prefabs/Groups/INDFOR/Group_FIA_RifleSquad.et";
+	protected static const ResourceName SOVIET_SQUAD = "{E552DABF3636C2AD}Prefabs/Groups/OPFOR/Group_USSR_RifleSquad.et";
+	protected static const ResourceName SOVIET_CREWMAN = "{DCB41B3746FDD1BE}Prefabs/Characters/Factions/OPFOR/USSR_Army/Character_USSR_Rifleman.et";
+	protected static const ResourceName BTR = "{C012BB3488BEA0C2}Prefabs/Vehicles/Wheeled/BTR70/BTR70.et";
+	protected static const ResourceName WP_MOVE = "{750A8D1695BD6998}Prefabs/AI/Waypoints/AIWaypoint_Move.et";
 	protected static const ResourceName US_CAR = "{27E2E58E734A80EC}Prefabs/Vehicles/Wheeled/M998/M1025_MERDC.et";
 	protected static const ResourceName SHELL = "{8AEB3E3846780747}Prefabs/Weapons/Ammo/Ammo_Shell_81mm_HE_M821_EffectModule.et";
 	protected static const ResourceName TRIPOD = "{723870DBB19D30B0}Prefabs/Weapons/Tripods/Tripod_6T5_PKM.et";
@@ -261,6 +340,8 @@ class AiTestbed
 	protected bool m_bOpened;
 	protected int m_iDone;                                      // command lines carried out
 	protected ref array<SCR_AIGroup> m_aUs = {};
+	protected ref array<SCR_AIGroup> m_aFia = {};
+	protected ref array<IEntity> m_aBtrs = {};
 	protected ref array<IEntity> m_aGuns = {};
 	protected ref map<int, IEntity> m_mLeft = new map<int, IEntity>();    // vehicle a group was told to leave
 	protected ref map<IEntity, vector> m_mLastPos = new map<IEntity, vector>();
@@ -362,6 +443,13 @@ class AiTestbed
 		switch (w[0])
 		{
 			case "us":       SpawnUs(x, z, w[3].ToFloat(), w[4].ToFloat()); break;
+			case "fia":      SpawnFia(x, z, w[3].ToFloat(), w[4].ToFloat()); break;
+			case "btr":      SpawnBtr(x, z, w[3].ToInt(), w[4].ToInt() != 0); break;
+			case "fiafriends": BefriendFia(); break;
+			case "costvars": LogCostVars(); break;
+			case "costs":    SetCosts(unit, w[2]); break;
+			case "path":     LogPath(unit); break;
+			case "sides":    LogSides(); break;
 			case "killus":   KillUs(); break;
 			case "hideus":   HideUs(); break;
 			case "car":      SpawnCar(x, z); break;
@@ -458,6 +546,145 @@ class AiTestbed
 
 		group.AddWaypoint(waypoint);
 		m_aUs.Insert(group);
+	}
+
+	//--------------------------------------------------------------------------
+	//! A third side, enemy of both, placed like a Game Master does. Without a second point they stay
+	protected void SpawnFia(float x, float z, float toX, float toZ)
+	{
+		SCR_AIGroup group = SCR_AIGroup.Cast(Spawn(FIA_SQUAD, x, z, 0.3));
+		if (!group)
+			return;
+
+		m_aFia.Insert(group);
+		if (toX > 0)
+			group.AddWaypoint(AIWaypoint.Cast(Spawn(WP_SEARCH, toX, toZ, 0)));
+	}
+
+	//--------------------------------------------------------------------------
+	//! The BTR of Spray_and_Pray: heading 158, a short move, and a squad that appeared behind it
+	//! (crowd 0 = nobody, 1 = they stay, 2 = they walk away at once, like the patrol there).
+	//! There it had to back up through them first: behind = the target lies on their side.
+	protected void SpawnBtr(float x, float z, int crowd, bool behind)
+	{
+		IEntity btr = Spawn(BTR, x, z, 0.3);
+		if (!btr)
+			return;
+
+		btr.SetYawPitchRoll(Vector(158, 0, 0));
+		array<ResourceName> crew = {SOVIET_CREWMAN};
+		SCR_AIGroup group = TS_VehicleCompartmentHelper.FillCompartments(btr, crew, false, true);
+		if (!group)
+		{
+			Log("BTR without a crew");
+			return;
+		}
+
+		TS_AIWakeHelper.KeepGroupAwake(group);
+		if (behind)
+			group.AddWaypoint(AIWaypoint.Cast(Spawn(WP_MOVE, x - 15, z + 37, 0)));
+		else
+			group.AddWaypoint(AIWaypoint.Cast(Spawn(WP_MOVE, x + 5.7, z - 11.4, 0)));
+
+		m_aBtrs.Insert(btr);
+		if (crowd == 0)
+			return;
+
+		SCR_AIGroup others = SCR_AIGroup.Cast(Spawn(SOVIET_SQUAD, x - 2.5, z + 8.7, 0.3));
+		if (!others)
+			return;
+
+		if (crowd == 2)
+			others.AddWaypoint(AIWaypoint.Cast(Spawn(WP_MOVE, x + 47, z - 145, 0)));
+
+		TS_AIWakeHelper.KeepGroupAwake(others);
+	}
+
+	//--------------------------------------------------------------------------
+	protected void SampleBtrs()
+	{
+		foreach (int i, IEntity btr : m_aBtrs)
+		{
+			if (!btr)
+				continue;
+
+			BaseCompartmentManagerComponent manager = BaseCompartmentManagerComponent.Cast(btr.FindComponent(BaseCompartmentManagerComponent));
+			array<BaseCompartmentSlot> slots = {};
+			manager.GetCompartments(slots);
+			TS_VehicleCompartmentHelper.GetNestedCompartmentSlots(btr, slots);
+			int aboard;
+			foreach (BaseCompartmentSlot slot : slots)
+			{
+				if (slot && slot.IsOccupied())
+					aboard++;
+			}
+
+			vector pos = btr.GetOrigin();
+			float closest = 999;
+			array<AIAgent> agents = {};
+			GetGame().GetAIWorld().GetAIAgents(agents);
+			foreach (AIAgent agent : agents)
+			{
+				if (!agent || !ChimeraCharacter.Cast(agent.GetControlledEntity()) || CompartmentAccessComponent.GetVehicleIn(agent.GetControlledEntity()))
+					continue;
+
+				closest = Math.Min(closest, vector.DistanceXZ(agent.GetControlledEntity().GetOrigin(), pos));
+			}
+
+			Log(string.Format("BTR %1 x=%2 z=%3 aboard=%4 closest=%5", i, pos[0].ToString(-1, 1), pos[2].ToString(-1, 1), aboard, closest.ToString(-1, 1)));
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	protected void BefriendFia()
+	{
+		SCR_FactionManager factions = SCR_FactionManager.Cast(GetGame().GetFactionManager());
+		if (!factions)
+			return;
+
+		SCR_Faction soviet = SCR_Faction.Cast(factions.GetFactionByKey("USSR"));
+		SCR_Faction fia = SCR_Faction.Cast(factions.GetFactionByKey("FIA"));
+		if (soviet && fia)
+			factions.SetFactionsFriendly(soviet, fia);
+	}
+
+	//--------------------------------------------------------------------------
+	//! SIDES gid=faction ... for the PL's groups, and FIA x,z ... for every man of that side
+	protected void LogSides()
+	{
+		string text = "SIDES";
+		array<IEntity> men = {};
+		foreach (TS_OpforUnit unit : TS_OpforComponent.s_Instance.Testbed_GetRegistry().GetUnits())
+		{
+			unit.GetFitMen(men);
+			if (men.IsEmpty())
+				continue;
+
+			string key = "none";
+			FactionAffiliationComponent affiliation = FactionAffiliationComponent.Cast(men[0].FindComponent(FactionAffiliationComponent));
+			if (affiliation && affiliation.GetAffiliatedFaction())
+				key = affiliation.GetAffiliatedFaction().GetFactionKey();
+
+			text += string.Format(" %1=%2", unit.m_iGid, key);
+		}
+
+		Log(text);
+		text = "FIA";
+		foreach (SCR_AIGroup group : m_aFia)
+		{
+			if (!group)
+				continue;
+
+			array<AIAgent> agents = {};
+			group.GetAgents(agents);
+			foreach (AIAgent agent : agents)
+			{
+				if (agent && TS_OpforUnit.IsFit(agent.GetControlledEntity()))
+					text += string.Format(" %1,%2", Math.Round(agent.GetControlledEntity().GetOrigin()[0]), Math.Round(agent.GetControlledEntity().GetOrigin()[2]));
+			}
+		}
+
+		Log(text);
 	}
 
 	//--------------------------------------------------------------------------
@@ -867,6 +1094,7 @@ class AiTestbed
 		if (!registry)
 			return;
 
+		SampleBtrs();
 		foreach (TS_OpforUnit unit : registry.GetUnits())
 		{
 			if (!unit.m_bGarrison && unit.m_Group)
@@ -918,6 +1146,138 @@ class AiTestbed
 		}
 
 		Log(string.Format("GROUP g=%1 men=%2 task=%3 phase=%4 left=%5 mode=%6 wp=%7 act=%8", gid, agents.Count(), task, phase, left, mode, waypoint, doing) + string.Format(" leg=%1 lap=%2", leg, lap));
+	}
+
+	//--------------------------------------------------------------------------
+	//! What the engine calls the fields of its ground cost config: they are written down nowhere
+	protected void LogCostVars()
+	{
+		array<string> names = {"NavmeshAreaCostConfig", "NavmeshAreaCost"};
+		foreach (string name : names)
+		{
+			Resource resource = BaseContainerTools.CreateContainer(name);
+			if (!resource)
+			{
+				Log("COSTVARS " + name + ": none");
+				continue;
+			}
+
+			BaseContainer container = resource.GetResource().ToBaseContainer();
+			for (int i = 0; i < container.GetNumVars(); i++)
+			{
+				Log(string.Format("COSTVARS %1.%2 type=%3", name, container.GetVarName(i), container.GetDataVarType(i)));
+			}
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	//! \param file in the profile, the path costs of a group and all its men
+	protected void SetCosts(TS_OpforUnit unit, string file)
+	{
+		if (!unit || !unit.m_Group)
+			return;
+
+		ResourceName config = "$profile:" + file;
+		Resource resource = Resource.Load(config);
+		int done;
+		array<AIAgent> agents = {};
+		unit.m_Group.GetAgents(agents);
+		foreach (AIAgent agent : agents)
+		{
+			if (!agent || !agent.GetControlledEntity())
+				continue;
+
+			AIPathfindingComponent own = AIPathfindingComponent.Cast(agent.GetControlledEntity().FindComponent(AIPathfindingComponent));
+			if (!own)
+				continue;
+
+			own.SetAreaCosts(config);
+			done++;
+		}
+
+		AIPathfindingComponent paths = AIPathfindingComponent.Cast(unit.m_Group.FindComponent(AIPathfindingComponent));
+		if (paths)
+			paths.SetAreaCosts(config);
+
+		Log(string.Format("COSTS g=%1 file=%2 men=%3 group=%4 found=%5", unit.m_iGid, file, done, paths != null, resource && resource.IsValid()));
+	}
+
+	//--------------------------------------------------------------------------
+	protected void LogPath(TS_OpforUnit unit)
+	{
+		if (!unit || !unit.m_Group)
+			return;
+
+		// The group's own component stays empty, the way is with one of the men
+		array<vector> points = {};
+		int who = -2;
+		array<AIAgent> agents = {};
+		unit.m_Group.GetAgents(agents);
+		for (int a = -1; a < agents.Count(); a++)
+		{
+			AIAgent agent = unit.m_Group;
+			if (a >= 0)
+				agent = agents[a];
+
+			if (!agent || !agent.GetMovementComponent())
+				continue;
+
+			array<vector> way = {};
+			agent.GetMovementComponent().GetCurrentPath(way);
+			if (way.Count() <= points.Count())
+				continue;
+
+			points = way;
+			who = a;
+		}
+		float length;
+		string text;
+		map<string, int> ground = new map<string, int>();
+		foreach (int i, vector point : points)
+		{
+			if (i > 0)
+			{
+				float leg = vector.DistanceXZ(points[i - 1], point);
+				length += leg;
+				for (float at = 1; at < leg; at += 2)
+				{
+					string name = GroundAt(vector.Lerp(points[i - 1], point, at / leg));
+					ground.Set(name, ground.Get(name) + 2);
+				}
+			}
+
+			if (i % (1 + points.Count() / 40) == 0)
+				text += string.Format("%1,%2;", Math.Round(point[0]), Math.Round(point[2]));
+		}
+
+		float straight;
+		if (points.Count() > 1)
+			straight = vector.DistanceXZ(points[0], points[points.Count() - 1]);
+
+		string on;
+		foreach (string kind, int metres : ground)
+		{
+			on += string.Format("%1:%2;", kind, metres);
+		}
+
+		Log(string.Format("PATH g=%1 n=%2 len=%3 straight=%4 on=%5 pts=%6 who=%7", unit.m_iGid, points.Count(), Math.Round(length), Math.Round(straight), on, text, who));
+	}
+
+	//--------------------------------------------------------------------------
+	//! \return the ground's material, like dirt_road
+	protected string GroundAt(vector pos)
+	{
+		BaseWorld world = GetGame().GetWorld();
+		pos[1] = world.GetSurfaceY(pos[0], pos[2]);
+		TraceParam trace = new TraceParam();
+		trace.Start = pos + "0 1.5 0";
+		trace.End = pos - "0 1 0";
+		trace.Flags = TraceFlags.WORLD | TraceFlags.ENTS;
+		if (world.TraceMove(trace, null) >= 1 || !trace.SurfaceProps)
+			return "none";
+
+		string name = FilePath.StripPath(trace.SurfaceProps.GetResourceName());
+		return FilePath.StripExtension(name);
 	}
 
 	//--------------------------------------------------------------------------

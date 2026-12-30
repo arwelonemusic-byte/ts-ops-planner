@@ -527,6 +527,56 @@ class Detour:
         return out
 
 
+class Roads:
+    name = "roads"
+    about = "the way a squad plans to the same places with other ground costs (measures, board #62)"
+    minutes = 9
+    zero = "first order"
+    # The game's own costs for soldiers (ArmaReforger.gproj, NavmeshManager, Soldiers)
+    GAME = {"Fence": 25, "Avoid": 50, "Roof": 20, "Water": 50, "Asphalt": 1, "OffRoad": 3, "DirtRoad": 2.5, "Ladder": 20, "Door": 10}
+    COSTS = {
+        "game": GAME,
+        "flat": {**GAME, "Asphalt": 3, "DirtRoad": 3},
+        "avoid": {**GAME, "Asphalt": 60, "DirtRoad": 60},  # only to prove that the costs arrive
+    }
+    TARGETS = [(5900, 6450), (5900, 5700), (5150, 5750), (5200, 6550)]
+
+    def play(self, tb):
+        for name, costs in self.COSTS.items():
+            rows = "".join(f"  NavmeshAreaCost {area} {{\n   AreaCost {cost}\n  }}\n" for area, cost in costs.items())
+            text = f'NavmeshAreaCostConfig {{\n NavmeshName "Soldiers"\n AreaCosts {{\n{rows} }}\n}}\n'
+            (tb.cmds.parent / f"costs_{name}.conf").write_text(text, encoding="utf-8", newline="\n")
+        (gid,) = tb.nearest(men=4)
+        tb.data["gid"] = gid
+        tb.data["plans"] = []
+        tb.mark(self.zero)
+        for x, z in self.TARGETS:
+            for name in (None, "flat", "avoid", "game"):
+                if name:
+                    tb.cmd("costs", gid, f"costs_{name}.conf")
+                    tb.wait(1)
+                seq = tb.order(gid, "move", x=x, z=z, slow=1)
+                tb.wait_answer(seq, ("ack", "refuse"), 40)
+                tb.wait(6)
+                tb.cmd("path", gid)
+                tb.wait(3)
+                tb.data["plans"].append([name or "untouched", x, z])
+
+    def check(self, tb):
+        ways = [dict(p.split("=", 1) for p in line.split("[TB] PATH ")[1].split()) for line in tb.log.raw if "[TB] PATH " in line]
+        out = [("every order has a way", len(ways) == len(tb.data["plans"]) or None, f"{len(ways)} of {len(tb.data['plans'])}")]
+        share = {}
+        for (name, x, z), way in zip(tb.data["plans"], ways):
+            on = dict(p.split(":") for p in way["on"].split(";") if p)
+            total = sum(int(v) for v in on.values()) or 1
+            road = sum(int(v) for k, v in on.items() if k in ("asphalt", "dirt_road"))
+            share.setdefault(name, []).append(road / total)
+            out.append((f"to {x} {z}, {name}", True, f"{way['len']} m, straight {way['straight']} m, {road / total:.0%} on roads ({way['on']})"))
+        mean = {k: sum(v) / len(v) for k, v in share.items()}
+        out.append(("the costs arrive", mean.get("avoid", 1) < mean.get("untouched", 0) - 0.05, str({k: f"{v:.0%}" for k, v in mean.items()})))
+        return out
+
+
 class Nowhere:
     name = "nowhere"
     about = "from an island there is no way to the target: they say so instead of trying for good"
@@ -630,7 +680,7 @@ class Posts:
         def fixed():
             return {r["g"]: r["data"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("fix")}
 
-        tb.wait_for("seven crews", lambda: len(fixed()) >= 7, 180)
+        tb.wait_for("eight crews", lambda: len(fixed()) >= 8, 180)  # three of them are those of `crews`
         tb.wait(40)  # everybody else, too
         tb.log.update()
         tb.data["fixed"] = fixed()
@@ -656,7 +706,7 @@ class Posts:
         x, z, r = self.PLUGIN
         edge = [g for g, d in fixed.items() if abs(distance(d["px"], d["pz"], x, z) - r) <= 50]
         out.append(("both crews of the plugin recognised", len(edge) == 2, f"{len(edge)} of 2"))
-        out.append(("nobody else is taken for one", len(fixed) == 7, f"{len(fixed)} fixed, {len(tb.squads())} free on foot"))
+        out.append(("nobody else is taken for one", len(fixed) == 8, f"{len(fixed)} fixed, {len(tb.squads())} free on foot"))
         out.append(("the website takes no order for them", all("static" in str(s.get("error")) for s in tb.data["site"]), str(tb.data["site"][:1])))
         refused = [r["g"] for r in tb.log.reports if r["kind"] == "refuse" and r["re"] == 900000 + r["g"]]
         out.append(("the mod refuses one, too", sorted(refused) == sorted(fixed), f"{len(refused)} of {len(fixed)}"))
@@ -679,11 +729,12 @@ class Posts:
 
 class Crews:
     name = "crews"
-    about = "a team placed in a nest without a waypoint and a lone gunner are fixed positions, squads that only stand or start there are free; garrisons are small and have names of their own"
+    about = "of the groups at a nest or gun the closest is its crew, also a gunner who hasn't sat down yet; squads that only stand or start there are free; garrisons are small and have names of their own"
     minutes = 4
     zero = "all have reported in"
     NEST = (3700, 6700)  # build-mission.mjs
     GUN = (3760, 6700)
+    LATE = (3760, 6640)  # sits down only after 90 s
     LONE = ((3700, 6400), (3700, 6240))
     RADIUS = 100  # garrisonRadius
 
@@ -691,11 +742,13 @@ class Crews:
         def joined(place):
             return [r for r in tb.log.reports if r["kind"] == "join" and distance(r["data"].get("px", 0), r["data"].get("pz", 0), *place) <= 150]
 
-        tb.wait_for("four groups at the nest", lambda: len(joined(self.NEST)) >= 4, 180)
-        tb.wait(45)  # everybody else, too
+        tb.wait_for("six groups at the nest", lambda: len(joined(self.NEST)) >= 6, 180)
+        tb.wait(75)  # everybody else, and the late gunner has to sit down
         tb.log.update()
         tb.data["here"] = joined(self.NEST)
         tb.mark(self.zero)
+        tb.cmd("costvars")
+        tb.wait(3)
 
     def check(self, tb):
         here = [r["data"] for r in tb.data["here"]]
@@ -705,10 +758,20 @@ class Crews:
         gunner = [d for d in fixed if d["n"] == 1 and distance(d["px"], d["pz"], *self.GUN) <= 6]
         out.append(("the team in the nest is a fixed position", len(nest) == 1, f"{len(nest)} of 1"))
         out.append(("so is the lone gunner, with the symbol of a machine gun", [d.get("gt") for d in gunner] == ["mg"], str([d.get("gt") for d in gunner])))
+        late = [(r["t"], r["g"], r["data"]) for r in tb.data["here"] if r["data"].get("fix") and r["data"]["n"] == 1 and distance(r["data"]["px"], r["data"]["pz"], *self.LATE) <= 10]
+        out.append(("so is the one who hasn't sat down yet", [d.get("gt") for _, _, d in late] == ["mg"], str([d.get("gt") for _, _, d in late])))
+        # The mod wakes whoever it takes over, and then he sits down within seconds
+        found = [dict(p.split("=") for p in line.split("[TB] FOUND ")[1].split()) for line in tb.log.raw if "[TB] FOUND " in line]
+        sat = [f["seat"] for f in found if f["men"] == "1" and distance(float(f["x"]), float(f["z"]), *self.LATE) <= 4]
+        out.append(("he did not sit when he was found", sat == ["0"] or None, str(sat)))
+        out.append(("he does now that they are awake", any(m["gun"] for m in tb.men(late[0][1])) if late else None, ""))
         free = sorted(d["n"] for d in here if d.get("gk") == "group" and not d.get("fix"))
-        out.append(("the squad next to it and the patrol are free", len(free) == 2 and free[0] == 2 and free[1] >= 5, f"men per free group: {free}"))
-        out.append(("nobody there is a garrison", not [d for d in here if d.get("gk") == "garrison"], f"{len(here)} groups"))
+        out.append(("the second team, the squad next to it and the patrol are free", len(free) == 3 and free[:2] == [2, 2] and free[2] >= 5, f"men per free group: {free}"))
+        idle = [d for d in here if d.get("gk") == "garrison"]
+        out.append(("only the bystander there is a garrison", [d["n"] for d in idle] == [1], f"{len(idle)} of {len(here)} groups"))
 
+        loud = [r["g"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("start") != 1]
+        out.append(("nobody who is there from the start checks in", not loud, f"{len(loud)} do"))
         towns = [{**r["data"], "gid": r["g"]} for r in tb.log.reports if r["kind"] == "join" and r["data"].get("gk") == "garrison"]
         names = [(d.get("place"), d.get("side", 0), d.get("no", 0)) for d in towns]
         out.append(("every garrison has a name of its own", bool(names) and len(set(names)) == len(names), str(names)))
@@ -728,6 +791,107 @@ class Crews:
         return out
 
 
+class Btr:
+    name = "btr"
+    about = "an experiment, no rule: does a parked BTR's crew get out for good when a squad stands where it has to back up? (Spray_and_Pray, 2026-12-29)"
+    extra = True
+    minutes = 5
+    zero = "BTRs placed"
+    PLACES = ((3700, 6700, 0, 1), (4800, 7300, 1, 1), (4500, 5000, 2, 1), (6500, 5300, 0, 1), (3700, 6850, 1, 1), (4500, 5150, 2, 1))
+
+    def play(self, tb):
+        tb.wait(20)
+        tb.mark(self.zero)
+        for place in self.PLACES:
+            tb.cmd("btr", *place)
+        tb.wait(150)
+
+    def check(self, tb):
+        t0 = tb.marks[self.zero]
+        rows = {}
+        for line in tb.log.raw:
+            if "[TB] BTR " not in line or "aboard=" not in line:
+                continue
+            i, *pairs = line.split("[TB] BTR ")[1].split()
+            rows.setdefault(int(i), []).append((seconds_of(line) - t0, {k: float(v) for k, v in (p.split("=") for p in pairs)}))
+        out = []
+        for i, (_, _, crowd, _) in enumerate(self.PLACES):
+            r = rows.get(i, [])
+            if not r:
+                continue
+            x, z = r[0][1]["x"], r[0][1]["z"]
+            left = next((round(t) for t, d in r if d["aboard"] == 0), None)
+            moved = next((round(t) for t, d in r if distance(d["x"], d["z"], x, z) > 2), None)
+            far = max(distance(d["x"], d["z"], x, z) for _, d in r)
+            out.append((f"BTR {i}, {('nobody around', 'a squad stays around it', 'a squad walks away')[crowd]}", None, f"drives after {moved} s, up to {far:.0f} m; all out after {left} s; closest man in the first 40 s {[d['closest'] for t, d in r if t < 40][::2]} m; aboard {[int(d['aboard']) for _, d in r[::5]]}"))
+        return out
+
+
+class ThirdSide:
+    name = "thirdside"
+    about = "squads of a side that fights the PL's are never his, wherever and whenever a Game Master places them, and his own report them as contacts; once they are friends he gets them"
+    minutes = 7
+    zero = "FIA next to a squad of his"
+    # Two squads are there before the zones are populated: as many men as all of the first zones
+    early = ["fia 4500 5000", "fia 4540 5000"]
+
+    def play(self, tb):
+        tb.wait_for("the side", lambda: any("the PL's side:" in line for line in tb.log.raw), 180)
+        tb.wait_for("ten groups", lambda: len([r for r in tb.log.reports if r["kind"] == "join"]) >= 10, 180)
+        tb.wait(40)
+        tb.data["before"] = self._sides(tb)
+        gid = tb.nearest(count=1, men=4)[0]
+        x, z = tb.place(gid)
+        tb.mark(self.zero)
+        tb.cmd("fia", round(x + 110), round(z + 110), round(x), round(z))
+        tb.data["seen"] = []
+        known = len(tb.log.reports)
+        for _ in range(24):  # where they are, about every 5 s
+            now = self._sides(tb)
+            fresh = [r for r in tb.log.reports[known:] if r["kind"] == "contact"]
+            known = len(tb.log.reports)
+            tb.data["seen"].append([now, [[r["g"], r["data"]["x"], r["data"]["z"], r["data"]["err"]] for r in fresh]])
+            tb.wait(4)
+        tb.data["after"] = self._sides(tb)
+        tb.mark("friends")
+        tb.cmd("fiafriends")
+        tb.cmd("fia", 4500, 5200)
+        tb.wait(70)
+        tb.data["friends"] = self._sides(tb)
+
+    def _sides(self, tb):
+        """[{group: faction}, [places of all FIA men]]"""
+        done = sum("[TB] FIA" in line for line in tb.log.raw)
+        tb.cmd("sides")
+        tb.wait_for("the sides", lambda: sum("[TB] FIA" in line for line in tb.log.raw) > done, 20)
+        groups = [line for line in tb.log.raw if "[TB] SIDES" in line][-1].split("SIDES", 1)[1].split()
+        men = [line for line in tb.log.raw if "[TB] FIA" in line][-1].split("[TB] FIA", 1)[1].split()
+        return [dict(pair.split("=") for pair in groups), [[int(v) for v in man.split(",")] for man in men]]
+
+    def check(self, tb):
+        out = []
+        side = [line.split("[TS_Opfor] ")[1].strip() for line in tb.log.raw if "the PL's side:" in line or "not under the PL:" in line]
+        out.append(("his side is the mission's own", bool(side) and "USSR" in side[0], str(side)))
+        for when, key in (("placed before the zones were populated", "before"), ("placed later", "after")):
+            groups, men = tb.data[key]
+            wrong = [g for g, f in groups.items() if f != "USSR"]
+            out.append((f"{when}: not his", not wrong and len(groups) >= 10 and len(men) >= 5, f"{len(groups)} groups of his, of another side: {wrong}, {len(men)} FIA men"))
+        off = []
+        men = []
+        for (_, places), contacts in tb.data["seen"]:
+            men = places or men  # the last ones known when all are down
+            for gid, x, z, err in contacts:
+                off.append((round(min((distance(x, z, *m) for m in men), default=999)), err, gid))
+        # They move and fall between two looks
+        out.append(("his squads report them where they are", all(d <= err + 40 for d, err, _ in off) if off else None, f"(m off, allowed, group): {off}"))
+        groups, _ = tb.data["friends"]
+        out.append(("friends of his side are his", "FIA" in groups.values(), f"{sum(f == 'FIA' for f in groups.values())} FIA groups"))
+        joined = {str(r["g"]): r["data"].get("start", 0) for r in tb.log.reports if r["kind"] == "join"}
+        late = [joined.get(g) for g, f in groups.items() if f == "FIA"]
+        out.append(("groups that come later check in", bool(late) and not any(late), f"{late.count(0)} of {len(late)}"))
+        return out
+
+
 class Defences:
     name = "defences"
     about = "the PL's map gets the fortifications and guns of his side once, nothing of the players', and nothing changes when a gun is lost"
@@ -741,6 +905,7 @@ class Defences:
         "nest placed by hand in Workbench": (112, 6270, 6085, 320),
         "nest in a slot": (111, 3700, 6700, 0),
         "NSV in a slot": (21, 3760, 6700, 0),
+        "NSV of the late gunner": (21, 3760, 6640, 0),
     }
     # Put next to a lone Soviet soldier at (6306, 6050)
     PLACED = {
@@ -1571,5 +1736,5 @@ class Morale:
 
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Nowhere, Removed, Patrol, Posts, Crews, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, Nowhere, Removed, Patrol, Posts, Crews, Btr, ThirdSide, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale)
 }

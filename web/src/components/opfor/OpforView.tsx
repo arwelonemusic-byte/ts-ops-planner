@@ -74,8 +74,11 @@ export default function OpforView({ code, token }: { code: string; token: string
   const log = useMemo(() => net.log.filter((e) => e.kind !== "msg"), [net.log]);
 
   const picture = useMemo(() => buildPicture(log, marks), [log, marks]);
-  /** What was said on the net: the list of positions and battery config are not radio lines. */
-  const talk = useMemo(() => log.filter((e) => e.kind !== "posts" && e.kind !== "battery"), [log]);
+  /** What was said on the net. Positions, battery config and who was there from the start only change the map. */
+  const talk = useMemo(
+    () => log.filter((e) => e.kind !== "posts" && e.kind !== "battery" && !(e.kind === "join" && e.data.start === 1)),
+    [log],
+  );
   const [picked, setPicked] = useState<Selection>(null);
   const [drafted, setDraft] = useState<Draft | null>(null);
   const [strikeDraft, setStrikeDraft] = useState<StrikeDraft>(() => newStrikeDraft());
@@ -230,16 +233,18 @@ export default function OpforView({ code, token }: { code: string; token: string
 
   /** Where the newest report came from. */
   const lastReport = useCallback(() => {
-    const last = log.findLast((it) => it.dir === "net" && placeOf(it));
+    const last = talk.findLast((it) => it.dir === "net" && placeOf(it));
     if (!last) return;
     show(placeOf(last));
     select({ type: "group", gid: last.gid });
-  }, [log, show, select]);
+  }, [talk, show, select]);
 
+  /** Many lines ("roger", casualties, radio checks) name no place: then where the squad last said it was. */
   const openLine = useCallback(
     (e: OpforEntry) => {
-      if (picture.byId.has(e.gid)) select({ type: "group", gid: e.gid });
-      show(placeOf(e));
+      const g = picture.byId.get(e.gid);
+      if (g) select({ type: "group", gid: g.gid });
+      show(placeOf(e) ?? g?.pos);
     },
     [picture, select, show],
   );

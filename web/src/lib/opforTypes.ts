@@ -94,6 +94,8 @@ export interface OpforData {
   no?: number;
   /** join: 1 = mans a fortification. Reports like any group, but only answers questions. */
   fix?: number;
+  /** join: 1 = there from the start. It appears on the map without a radio line. */
+  start?: number;
   /** Every report of a group (before 2026-12-29 only join and sitrep): 1 = in a vehicle */
   veh?: number;
   /** That vehicle, a string key, several of them or plain text (vehicleName). In a "ride" with veh 0 the one they left. */

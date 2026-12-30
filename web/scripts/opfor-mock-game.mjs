@@ -20,6 +20,7 @@
 // "admin <text>" is a message from an admin in the game, "admins 0" lets them all leave (nobody
 // answers the PL's messages then), "admins old" plays a mod that knows no messages.
 // "posts 80" sends that many more fortifications and guns.
+// "reinforce" lets another squad arrive, which checks in on the radio.
 // "morale 1'2 20" sets a unit's morale (0-100: >=55 strong, 25-54 shaken, <25 broken).
 // "battery off" / "battery on" silences/restores Hammer (destroyed mortar), "battery rounds <n>" sets HE pool.
 // Pass --no-arty to simulate a mission without enemy artillery.
@@ -556,13 +557,16 @@ async function tick() {
   }
 }
 
-newInvite();
-for (const g of groups) {
+/** Only groups that come later check in on the radio, the others just appear on the map. */
+function join(g, fromStart) {
   send("join", g, {
     gk: g.garrison ? "garrison" : "group", c: g.c, ...(g.garrison ? {} : { p: g.p, s: g.s }),
-    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, side: g.side, no: g.no, ...(g.garrison ? { area: posts(g) } : {}), ...(g.fixed ? { fix: 1 } : {}), n: g.men, ...here(g),
+    gt: g.type ?? (g.veh ? "veh" : "inf"), name: g.called, kit: g.kit, place: g.place, side: g.side, no: g.no, ...(g.garrison ? { area: posts(g) } : {}), ...(g.fixed ? { fix: 1 } : {}), ...(fromStart ? { start: 1 } : {}), n: g.men, ...here(g),
   });
 }
+
+newInvite();
+for (const g of groups) join(g, true);
 sendBattery();
 later(8, () => sendPositions(POSITIONS));
 setInterval(tick, 1500);
@@ -596,6 +600,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     return void setTimeout(() => send("retaken", null), 4000);
   }
   if (cmd === "off") return send("closed", null);
+  if (cmd === "reinforce") {
+    const n = groups.filter((it) => !it.garrison && it.p === 5).length + 1;
+    groups.push(group([5, n], 6600, 7200 + n * 60, 6, { called: "#AR-Group_Squad", kit: SQUAD }));
+    join(groups.at(-1), false);
+    return console.log(`  ${groups.at(-1).name} has arrived`);
+  }
   if (cmd === "posts") return sendPositions(somePositions(Number(who) || 5));
   if (cmd === "battery") {
     const [, sub, val] = line.trim().split(/\s+/);
