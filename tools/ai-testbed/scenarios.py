@@ -308,6 +308,58 @@ class Defend:
         return out
 
 
+class Straggler(Defend):
+    name = "straggler"
+    about = "one man of a squad is stuck far behind: the others defend all the same, all round with a gun and along a line"
+    minutes = 7
+    START = [(5264, 6257), (5230, 6290)]  # both walk about 130 m over open ground
+    AREA = (5150, 6330)
+    LINE = [5090, 6400, 5130, 6430]
+
+    def play(self, tb):
+        tb.cmd("fiafriends")
+        a, b = (Roads._squad(tb, *p) for p in self.START)
+        tb.data["squads"] = [a, b]
+        tb.wait(5)
+        for gid in (a, b):
+            tb.cmd("pinone", gid)
+        tb.wait(3)
+        tb.cmd("tripod", a)
+        tb.wait(3)
+        first = tb.order(a, "move", x=self.AREA[0], z=self.AREA[1])
+        second = tb.order(b, "defend", pts=self.LINE, dir=315)
+        tb.wait_answer(first, ("arrived",), 240)
+        tb.cmd("tripod", a)
+        tb.wait(3)
+        first = tb.order(a, "defend", x=self.AREA[0], z=self.AREA[1], r=40)
+        for seq in (first, second):
+            tb.wait_answer(seq, ("arrived",), 240)
+        tb.mark(self.zero)
+        tb.wait(120)
+
+    def check(self, tb):
+        pinned = {}
+        for line in tb.log.raw:
+            if "[TB] PINNED " in line:
+                g, i = (int(p.split("=")[1]) for p in line.split("[TB] PINNED ")[1].split())
+                pinned[g] = i
+        t0, out = tb.marks[self.zero], []
+        a, b = tb.data["squads"]
+        for gid, what, (x, z) in ((a, "all round", self.AREA), (b, "along a line", (5110, 6415))):
+            stuck = [m for m in tb.men(gid, t0 + 20) if m["id"] == pinned.get(gid)]
+            far = min((distance(m["x"], m["z"], x, z) for m in stuck), default=0)
+            out.append((f"#{gid} has a man stuck outside", far > 60 or None, f"{far:.0f} m away"))
+            men = [m for m in tb.men(gid, t0 + 20) if m["id"] != pinned.get(gid)]
+            busy = [m for m in men if m.get("act") in self.DEFENDS or m.get("gun")]
+            share = 100 * len(busy) / len(men) if men else 0
+            out.append((f"#{gid}, {what}: the others defend", share >= 80, f"{share:.0f} % of the samples"))
+        manned = {round(m["t"]) for m in tb.men(a, t0 + 20) if m.get("gun")}
+        times = {round(m["t"]) for m in tb.men(a, t0 + 20)}
+        share = 100 * len(manned) / len(times) if times else 0
+        out.append((f"#{a} has a man on the gun", share >= 80, f"{share:.0f} % of the time"))
+        return out
+
+
 class GunsByGame(Defend):
     name = "guns"
     about = "like defend, but only the game itself may man the gun: PASS = our own code for that is not needed"
@@ -582,7 +634,8 @@ class Roads:
         (tb.cmds.parent / "costs_game.conf").write_text(text, encoding="utf-8", newline="\n")
         tb.cmd("costs", gid, "costs_game.conf")
 
-    def _squad(self, tb, x, z):
+    @staticmethod
+    def _squad(tb, x, z):
         """The number of a new squad of friends at that place."""
         known = {r["g"] for r in tb.log.update().reports if r["kind"] == "join"}
         tb.cmd("fia", x, z)
@@ -688,6 +741,50 @@ class RoadsFar(Roads):
             out.append((f"{who}: arrives", bool(end) and end["kind"] == "arrived", f"{end['kind'] if end else 'no end'} after {until - t:.0f} s, {walked:.0f} m for {distance(*way[0], *way[-1]):.0f} m, {road / max(1, len(on)):.0%} on roads"))
         halts = [line.split("[TS_Opfor] ")[-1].strip() for line in tb.log.raw if "is stuck, short halt" in line and seconds_of(line) > t]
         out.append(("nobody is taken for stuck", not halts, str(halts)))
+        return out
+
+
+class Town(Roads):
+    name = "town"
+    about = "eight squads walk through Provins and back, half with TS AI's roadCost, half with the game's own costs: is anybody left behind?"
+    minutes = 14
+    extra = True
+    PLACES = [(5566, 6058), (5540, 6100), (5500, 6050), (5460, 6120)]
+    ENDS_AT = [(5150, 6330), (5750, 5950), (5300, 5900)]
+
+    def play(self, tb):
+        tb.cmd("fiafriends")
+        tb.data["squads"] = {}
+        for x, z in self.PLACES:
+            for who in ("roadCost", "game"):
+                gid = self._squad(tb, x, z)
+                tb.data["squads"][gid] = who
+                if who == "game":
+                    self._game_costs(tb, gid)
+        tb.mark(self.zero)
+        tb.data["legs"] = []
+        for x, z in self.ENDS_AT:
+            t = tb.log.update().men[-1]["t"]
+            for gid in tb.data["squads"]:
+                tb.order(gid, "move", x=x, z=z)
+            tb.wait(230)
+            tb.data["legs"].append([x, z, t, tb.log.update().men[-1]["t"]])
+
+    def check(self, tb):
+        out, sums = [], {"roadCost": [0, 0], "game": [0, 0]}
+        for x, z, t0, t1 in tb.data["legs"]:
+            for gid, who in tb.data["squads"].items():
+                men = {}
+                for m in tb.men(int(gid), t1 - 30, t1):
+                    men.setdefault(m["id"], []).append(m)
+                # Not there yet and not getting anywhere for half a minute
+                lost = [v[-1] for v in men.values() if distance(v[-1]["x"], v[-1]["z"], x, z) > 80 and distance(v[-1]["x"], v[-1]["z"], v[0]["x"], v[0]["z"]) < 5]
+                sums[who][0] += len(lost)
+                sums[who][1] += len(men)
+                if lost:
+                    out.append((f"#{gid} to {x} {z}, {who}", None, f"{len(lost)} of {len(men)} left behind at {[(m['x'], m['z'], m['act']) for m in lost]}"))
+        (a, n), (b, k) = sums["roadCost"], sums["game"]
+        out.append(("no more left behind than with the game's costs", a / max(1, n) <= b / max(1, k) + 0.02, f"{a} of {n} against {b} of {k}"))
         return out
 
 
@@ -820,7 +917,9 @@ class Posts:
         x, z, r = self.PLUGIN
         edge = [g for g, d in fixed.items() if abs(distance(d["px"], d["pz"], x, z) - r) <= 50]
         out.append(("both crews of the plugin recognised", len(edge) == 2, f"{len(edge)} of 2"))
-        out.append(("nobody else is taken for one", len(fixed) == 8, f"{len(fixed)} fixed, {len(tb.squads())} free on foot"))
+        # The second team at the nest of `crews` stands 8 m from it and sometimes walks right into it
+        nest = sum(d["n"] == 2 and distance(d["px"], d["pz"], *Crews.NEST) <= 5 for d in fixed.values())
+        out.append(("nobody else is taken for one", len(fixed) == 7 + max(1, nest), f"{len(fixed)} fixed, {nest} of them in the nest of `crews`, {len(tb.squads())} free on foot"))
         out.append(("the website takes no order for them", all("static" in str(s.get("error")) for s in tb.data["site"]), str(tb.data["site"][:1])))
         refused = [r["g"] for r in tb.log.reports if r["kind"] == "refuse" and r["re"] == 900000 + r["g"]]
         out.append(("the mod refuses one, too", sorted(refused) == sorted(fixed), f"{len(refused)} of {len(fixed)}"))
@@ -870,7 +969,9 @@ class Crews:
         fixed = [d for d in here if d.get("fix")]
         nest = [d for d in fixed if d["n"] == 2 and distance(d["px"], d["pz"], *self.NEST) <= 15]
         gunner = [d for d in fixed if d["n"] == 1 and distance(d["px"], d["pz"], *self.GUN) <= 6]
-        out.append(("the team in the nest is a fixed position", len(nest) == 1, f"{len(nest)} of 1"))
+        # The second team sometimes walks right into the nest before it is looked at: then both hold it
+        both = len(nest) == 2
+        out.append(("the team in the nest is a fixed position", None if both else len(nest) == 1, f"{len(nest)} of 1"))
         out.append(("so is the lone gunner, with the symbol of a machine gun", [d.get("gt") for d in gunner] == ["mg"], str([d.get("gt") for d in gunner])))
         late = [(r["t"], r["g"], r["data"]) for r in tb.data["here"] if r["data"].get("fix") and r["data"]["n"] == 1 and distance(r["data"]["px"], r["data"]["pz"], *self.LATE) <= 10]
         out.append(("so is the one who hasn't sat down yet", [d.get("gt") for _, _, d in late] == ["mg"], str([d.get("gt") for _, _, d in late])))
@@ -880,7 +981,7 @@ class Crews:
         out.append(("he did not sit when he was found", sat == ["0"] or None, str(sat)))
         out.append(("he does now that they are awake", any(m["gun"] for m in tb.men(late[0][1])) if late else None, ""))
         free = sorted(d["n"] for d in here if d.get("gk") == "group" and not d.get("fix"))
-        out.append(("the second team, the squad next to it and the patrol are free", len(free) == 3 and free[:2] == [2, 2] and free[2] >= 5, f"men per free group: {free}"))
+        out.append(("the second team, the squad next to it and the patrol are free", None if both else len(free) == 3 and free[:2] == [2, 2] and free[2] >= 5, f"men per free group: {free}"))
         idle = [d for d in here if d.get("gk") == "garrison"]
         out.append(("only the bystander there is a garrison", [d["n"] for d in idle] == [1], f"{len(idle)} of {len(here)} groups"))
 
@@ -902,6 +1003,75 @@ class Crews:
             spread.append(max(distance(c[0], c[1], x, z) for c in cells))
         # The report gives squares of 20 m: up to 14 m off for a man, and as much for the centre
         out.append(("no garrison reaches further than it may", max(spread, default=999) <= self.RADIUS + 28, f"furthest {max(spread, default=0):.0f} m from the centre"))
+        return out
+
+
+class Leave(Crews):
+    name = "leave"
+    about = "a crew the PL unlocks says nothing and stays, then walks away like any squad, and mans the gun again when told to defend there; it is free for good"
+    minutes = 9
+    zero = "unlocked"
+
+    def play(self, tb):
+        def crews():
+            return {r["g"]: r["data"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("fix") and distance(r["data"]["px"], r["data"]["pz"], *self.NEST) <= 150}
+
+        tb.wait_for("three crews", lambda: len(crews()) >= 3, 180)
+        tb.wait(75)  # all of them at their guns
+        tb.log.update()
+        tb.data["crews"] = {g: tb.place(g) for g in crews()}
+        town = next(r["g"] for r in tb.log.reports if r["kind"] == "join" and r["data"].get("gk") == "garrison")
+        tb.data["garrison"] = tb.post("order", {"gid": town, "kind": "unlock"})
+        tb.data["locked"] = [tb.post("order", {"gid": g, "kind": "move", "x": 3700, "z": 6600}) for g in tb.data["crews"]]
+        tb.wait(5)
+        tb.mark(self.zero)
+        for g in tb.data["crews"]:
+            tb.order(g, "unlock")
+        tb.wait(25)
+        tb.mark("sent away")
+        tb.data["move"] = {g: tb.order(g, "move", x=x - 70, z=z - 40) for g, (x, z) in tb.data["crews"].items()}
+        for seq in tb.data["move"].values():
+            tb.wait_answer(seq, ("arrived", "stuck", "refuse"), 180)
+        tb.wait(20)
+        tb.data["away"] = {g: tb.place(g) for g in tb.data["crews"]}
+        tb.mark("sent back")
+        tb.data["back"] = {g: tb.order(g, "defend", x=x, z=z, r=15) for g, (x, z) in tb.data["crews"].items()}
+        for seq in tb.data["back"].values():
+            tb.wait_answer(seq, ("arrived", "stuck", "refuse"), 180)
+        tb.wait(75)
+        # A new /opforpl: the same groups under new numbers
+        tb.mark("opened again")
+        tb.cmd("close")
+        tb.wait(20)
+        tb.data["known"] = len(tb.log.update().reports)
+        tb.cmd("open")
+        tb.wait(75)
+
+    def check(self, tb):
+        marks, crews = tb.marks, {int(g): p for g, p in tb.data["crews"].items()}
+        out = [("nest crew and both gunners were found", len(crews) == 3, str({g: [round(v) for v in p] for g, p in crews.items()}))]
+        out.append(("locked, the website takes no order for them", all("static" in str(s.get("error")) for s in tb.data["locked"]), str(tb.data["locked"])))
+        out.append(("a garrison can't be unlocked", "static" in str(tb.data["garrison"].get("error")), str(tb.data["garrison"])))
+        said = [(r["g"], r["kind"]) for r in tb.log.reports if r["g"] in crews and marks[self.zero] <= r["t"] < marks["sent away"]]
+        out.append(("nobody says a word when unlocked", not said, str(said)))
+        for g, (x, z) in crews.items():
+            before = tb.men(g, marks[self.zero] - 10, marks[self.zero])
+            after = tb.men(g, marks["sent away"] - 6, marks["sent away"])
+            moved = max(distance(m["x"], m["z"], x, z) for m in after)
+            out.append((f"#{g} stays at its gun until it gets an order", moved <= 15 and sum(m["gun"] for m in before) > 0 and any(m["gun"] for m in after), f"{moved:.0f} m, at the gun before {any(m['gun'] for m in before)}, after {any(m['gun'] for m in after)}"))
+            kinds = [r["kind"] for r in tb.answers(tb.data["move"][str(g)] if str(g) in tb.data["move"] else tb.data["move"][g])]
+            ax, az = (tb.data["away"].get(str(g)) or tb.data["away"].get(g))
+            left = tb.men(g, marks["sent back"] - 6, marks["sent back"])
+            out.append((f"#{g} walks away like a squad", kinds[:2] == ["ack", "arrived"] and distance(ax, az, x - 70, z - 40) <= 35 and not any(m["gun"] for m in left), f"{kinds}, {distance(ax, az, x - 70, z - 40):.0f} m from the point"))
+            back = tb.men(g, marks["opened again"] - 10, marks["opened again"])
+            near = max(distance(m["x"], m["z"], x, z) for m in back)
+            # An empty gun doesn't wait: the squad next to the nest often takes it
+            others = {m["g"] for m in tb.men(None, marks["opened again"] - 10, marks["opened again"], "red") if m["gun"] and m["g"] != g and distance(m["x"], m["z"], x, z) <= 6}
+            out.append((f"#{g} goes back and mans the gun, unless somebody else sits there", near <= 30 and (any(m["gun"] for m in back) or bool(others)), f"furthest man {near:.0f} m, at the gun {any(m['gun'] for m in back)}, others at it {sorted(others)}"))
+        again = [r["data"] for r in tb.log.reports[tb.data["known"] :] if r["kind"] == "join" and r["data"].get("gk") == "group"]
+        here = [min((d for d in again if distance(d["px"], d["pz"], *p) <= 12), key=lambda d: distance(d["px"], d["pz"], *p), default=None) for p in crews.values()]
+        out.append(("they are still free after a new /opforpl", None not in here and not any(d.get("fix") for d in here), str([d and d.get("fix", 0) for d in here])))
+        out.append(("the other crews are still locked then", any(d.get("fix") for d in again), f"{sum(bool(d.get('fix')) for d in again)} of {len(again)} groups"))
         return out
 
 
@@ -1851,5 +2021,5 @@ class Morale:
 
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Nowhere, Removed, Patrol, Posts, Crews, Btr, ThirdSide, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale)
 }

@@ -178,7 +178,7 @@ export function batteryBusy(b: OpforBattery | null, now: number): boolean {
   return false;
 }
 
-/** Garrisons and the crews of fortifications only answer questions. */
+/** Garrisons and the crews of fortifications only answer questions, a crew until he unlocks it. */
 export const takesOrders = (g: Pick<OpforGroup, "garrison" | "fixed">) => !g.garrison && !g.fixed;
 
 type RoleCount = { role: string; n: number };
@@ -287,6 +287,10 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
         continue;
       }
       if (!g) continue;
+      if (e.kind === "unlock") {
+        g.fixed = false;
+        continue;
+      }
       if (isTask(e.kind)) {
         if (g.order && (g.order.state === "sent" || g.order.state === "acked")) {
           orderStates.set(g.order.seq, "replaced");

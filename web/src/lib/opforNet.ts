@@ -685,21 +685,27 @@ export async function listOpforLog(code: string): Promise<OpforEntry[]> {
 
 /**
  * Has this group ever reported? The PL can only talk to groups he knows.
- * "static" (garrisons, crews of fortifications) only answers questions.
+ * Garrisons and the crews of fortifications only answer questions, a crew
+ * until he unlocks it.
  */
-export async function isKnownGroup(code: string, gid: number): Promise<"group" | "static" | null> {
+export async function isKnownGroup(code: string, gid: number): Promise<"group" | "crew" | "garrison" | null> {
   let join: OpforData | undefined;
+  let unlocked = false;
   if (!hasDatabase) {
-    join = memSession(code, false)?.log.find((e) => e.kind === "join" && e.gid === gid)?.data;
+    const log = memSession(code, false)?.log.filter((e) => e.gid === gid) ?? [];
+    join = log.find((e) => e.kind === "join")?.data;
+    unlocked = log.some((e) => e.kind === "unlock");
   } else {
     await ensureSchema();
-    const [r] = await sql<{ data: OpforData }[]>`
-      SELECT data FROM opfor_log WHERE code = ${code} AND kind = 'join' AND gid = ${gid} LIMIT 1
+    const rows = await sql<{ kind: string; data: OpforData }[]>`
+      SELECT kind, data FROM opfor_log WHERE code = ${code} AND kind IN ('join', 'unlock') AND gid = ${gid} ORDER BY seq
     `;
-    join = r?.data;
+    join = rows.find((r) => r.kind === "join")?.data;
+    unlocked = rows.some((r) => r.kind === "unlock");
   }
-  if (join?.gk === "garrison" || (join?.gk === "group" && join.fix === 1)) return "static";
-  return join?.gk === "group" ? "group" : null;
+  if (join?.gk === "garrison") return "garrison";
+  if (join?.gk !== "group") return null;
+  return join.fix === 1 && !unlocked ? "crew" : "group";
 }
 
 export async function insertOrder(code: string, o: NewOrder): Promise<OpforEntry> {

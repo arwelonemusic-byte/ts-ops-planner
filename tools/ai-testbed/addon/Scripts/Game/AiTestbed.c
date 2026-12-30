@@ -463,6 +463,7 @@ class AiTestbed
 			case "thin":     ThinOut(unit, w[2].ToInt(), w[3] == "leader"); break;
 			case "count":    CountMen(); break;
 			case "pin":      Pin(unit); break;
+			case "pinone":   PinOne(unit); break;
 			case "split":    SplitOff(unit); break;
 			case "knock":    KnockOut(unit); break;
 			case "revive":   Revive(unit); break;
@@ -896,6 +897,27 @@ class AiTestbed
 		foreach (IEntity man : men)
 		{
 			ChimeraCharacter.Cast(man).GetCharacterController().SetDisableMovementControls(true);
+		}
+	}
+
+	//--------------------------------------------------------------------------
+	//! One man, not the leader, can't take a step any more. PINNED g= id=
+	protected void PinOne(TS_OpforUnit unit)
+	{
+		if (!unit)
+			return;
+
+		array<IEntity> men = {};
+		unit.GetFitMen(men);
+		IEntity leader = unit.GetSpeaker(men);
+		foreach (IEntity man : men)
+		{
+			if (man == leader)
+				continue;
+
+			ChimeraCharacter.Cast(man).GetCharacterController().SetDisableMovementControls(true);
+			Log(string.Format("PINNED g=%1 id=%2", unit.m_iGid, GetId(man)));
+			return;
 		}
 	}
 

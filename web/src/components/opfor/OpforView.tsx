@@ -74,9 +74,9 @@ export default function OpforView({ code, token }: { code: string; token: string
   const log = useMemo(() => net.log.filter((e) => e.kind !== "msg"), [net.log]);
 
   const picture = useMemo(() => buildPicture(log, marks), [log, marks]);
-  /** What was said on the net. Positions, battery config and who was there from the start only change the map. */
+  /** What was said on the net. Positions, battery config, unlocked crews and who was there from the start only change the map. */
   const talk = useMemo(
-    () => log.filter((e) => e.kind !== "posts" && e.kind !== "battery" && !(e.kind === "join" && e.data.start === 1)),
+    () => log.filter((e) => !["posts", "battery", "unlock"].includes(e.kind) && !(e.kind === "join" && e.data.start === 1)),
     [log],
   );
   const [picked, setPicked] = useState<Selection>(null);
@@ -282,7 +282,7 @@ export default function OpforView({ code, token }: { code: string; token: string
   const command = useCallback(
     (kind: OrderKind) => {
       if (!group || group.gone || picture.closed) return;
-      if (kind === "sitrep" || kind === "checkin") {
+      if (kind === "sitrep" || kind === "checkin" || (kind === "unlock" && group.fixed)) {
         void send({ gid: group.gid, kind });
         return;
       }

@@ -9,8 +9,11 @@
 export const TASK_KINDS = ["move", "defend", "sd", "withdraw"] as const;
 /** Go to nobody's radio: no group (gid 0). "msg" = admins, "strike" = artillery battery Hammer. */
 export const NO_GROUP_KINDS = ["msg", "strike"] as const;
-/** "regroup": the one man left runs to the closest squad and joins it. He finds the place himself. */
-export const ORDER_KINDS = [...TASK_KINDS, "regroup", "roe", "sitrep", "checkin", ...NO_GROUP_KINDS] as const;
+/**
+ * "regroup": the one man left runs to the closest squad and joins it. He finds the place himself.
+ * "unlock": the crew of a fortification is a regular group from now on. Nothing is said on the radio.
+ */
+export const ORDER_KINDS = [...TASK_KINDS, "regroup", "roe", "sitrep", "checkin", "unlock", ...NO_GROUP_KINDS] as const;
 export type OrderKind = (typeof ORDER_KINDS)[number];
 export type TaskKind = (typeof TASK_KINDS)[number];
 

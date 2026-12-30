@@ -50,17 +50,20 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `holdfire` | A squad told to hold fire stops shooting once it has confirmed | ROE, suppression |
 | `withdraw` | A withdrawing squad sprints, a moving one doesn't | movement |
 | `defend` | A squad told to defend takes posts and cover instead of standing around, and mans a machine gun next to it | defend, voices, guns |
+| `straggler` | One man of each squad is stuck far behind, the others defend all the same: all round with a machine gun, and along a line | defend, a game update |
 | `watch` | A defence that watches one side: a squad spread along a treeline and one in an area. Then the line is attacked from the front | defend, waypoints |
 | `route` | A move over several points reports each of them. A patrol goes round at a walk and holds at the end of its round after `/opforpl off` | movement, waypoints, reports |
 | `stuck` | Patrols keep going through a narrow gap in Provins | movement, waypoints |
 | `detour` | The way round a lake leads away from the target for minutes, and nobody is taken for stuck | movement, waypoints |
 | `roads` | Two squads walk the same route side by side, one with TS AI's `roadCost`, one with the game's own ground costs: the first takes the shorter way and less road. Also far targets, a squad that comes later, and the setting changed in the running mission | `roadCost`, movement, a game update |
 | `roadsfar` | The same two squads on a march of 2.6 km round a lake, further than the engine plans at once: both arrive. About 24 minutes, not in `all` | `roadCost`, a game update |
+| `town` | Eight squads walk through Provins, half with `roadCost`, half with the game's costs: no more men may be left behind than with the game's. UNCLEAR lists who got stuck where, that happens with both. Not in `all` | `roadCost`, a game update |
 | `nowhere` | From an island there is no way to the target: they report that they can't get there | movement, waypoints |
 | `removed` | Men of a squad on "return fire" are deleted, as by a Game Master: no script error, everybody else goes on | ROE, reports |
 | `patrol` | A patrol that meets the enemy stops to fight and goes on afterwards | movement, combat |
 | `posts` | Crews of fortifications, placed in the builder or by the Fortification plugin, are recognised and take no orders. Garrisons say where their men are | finding and sorting groups |
 | `crews` | The closest group at a nest or gun is its crew: a team without a waypoint, a lone gunner on a tripod and one who sits down only after 90 s. A second team, a squad next to them and a patrol that starts there are free, a bystander 8 m from the gun is garrison. Nobody who is there from the start checks in. Garrisons stay small and have names of their own | finding and sorting groups, garrisons |
+| `leave` | A crew the PL unlocks ("Leave fortification") says nothing and stays, walks away when ordered, mans the gun again when told to defend there, and is still free after a new `/opforpl`. A garrison can't be unlocked | crews, orders, guns |
 | `thirdside` | Squads of a side that fights the PL's (FIA) never come under him, placed before the zones are populated or later, and his own squads report them as contacts. Once both sides are friends he gets them, and as latecomers they check in | finding and sorting groups, factions |
 | `defences` | The list of fortifications and guns for the PL's map: everything of the enemy there once, with the right place and bearing, nothing of the players' side, and the same list after guns were lost and after a second `/opforpl` | finding fortifications, new props |
 | `vehicles` | Crews and contacts have the name of their vehicle in the reports. A crew that gets out for good says so without being asked, and takes orders for a squad on foot from then on | reports, vehicles |
@@ -133,6 +136,7 @@ python testbed.py cmd us 5230 6360 5400 6200
 | `knock gid`, `revive gid` | Knocks a man out (not the leader), and puts everybody who is unconscious back on his feet |
 | `split gid` | A man (not the leader) gets a group of his own, alive, as the toolkit does with the passengers of a QRF |
 | `pin gid` | Nobody of the squad can take a step any more |
+| `pinone gid` | One man of the squad, not the leader, can't take a step any more |
 | `count` | Writes the number of living AI soldiers on foot, on the whole map, to the log |
 | `remove gid n` | Deletes n men of a squad alive, as a Game Master does, the leader last |
 | `take gid x z` | Puts a squad down at another place, alive |

@@ -22,7 +22,9 @@ export async function POST(
     if (!(NO_GROUP_KINDS as readonly string[]).includes(order.kind)) {
       const who = await isKnownGroup(code, order.gid);
       if (!who) return NextResponse.json({ error: "group" }, { status: 400 });
-      if (who === "static" && order.kind !== "sitrep" && order.kind !== "checkin") {
+      const isAllowed =
+        who === "group" || order.kind === "sitrep" || order.kind === "checkin" || (who === "crew" && order.kind === "unlock");
+      if (!isAllowed) {
         return NextResponse.json({ error: "static" }, { status: 400 });
       }
     }

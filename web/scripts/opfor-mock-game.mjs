@@ -341,6 +341,7 @@ function onOrder(o) {
   const at = o.x || o.z ? ` ${o.x},${o.z}${how}` : "";
   console.log(`[order ${o.seq}] ${g?.name ?? o.gid}: ${o.kind}${at}${o.roe ? ` ${o.roe}` : ""}`);
   if (!g || g.men <= 0 || g.gone) return; // silence
+  if (o.kind === "unlock") return void (g.fixed = false); // nobody says anything
   if (o.kind === "checkin") return report(g, "checkin", () => ({}), o.seq, inContact(g) ? rnd(2, 3) : rnd(1, 2));
   if (o.kind === "sitrep") {
     g.sitrepOwed = null;

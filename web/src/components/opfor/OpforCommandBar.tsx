@@ -306,6 +306,15 @@ export function OpforCommandBar({
             </>
           ) : (
             <>
+              {group.fixed && (
+                <div className={`flex-[1_0_auto] h-11 p-[2px] flex ${WELL}`}>
+                  <button type="button" disabled={closed} onClick={() => onCommand("unlock")} className={`${BUTTON} font-medium ${HOVER} ${FOCUS}`}>
+                    <Icon name="unlock" />
+                    {t("opfor.unlock")}
+                    <Tip side="top">{t("opfor.unlockTip")}</Tip>
+                  </button>
+                </div>
+              )}
               {takesOrders(group) && <RoePicker key={group.gid} group={group} disabled={closed} onRoe={onRoe} />}
               {requests}
             </>
