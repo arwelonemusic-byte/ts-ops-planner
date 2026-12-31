@@ -167,6 +167,12 @@ class Log:
         elif kind == "LINK":
             self.link = body.strip()
 
+    def resources(self):
+        """Resources of our mods the engine doesn't know. Only noise in the log, so no reason to stop a run."""
+        # Known: TS AI's roadCost at another value than its default uses a file in the profile
+        lines = [line for line in self.raw if re.search(r"RESOURCES\s+\(E\):.*TS_", line) and not re.search(r"road_cost_(?!3\.conf)", line)]
+        return [f"{sum(what in line for line in lines)} x {what}" for what in sorted({line.split("(E):", 1)[1].strip()[:200] for line in lines})]
+
     def problems(self):
         """Compile errors, missing mods and script errors of ours."""
         found = []
@@ -659,6 +665,9 @@ def write_report(tb, scenario, folder):
     """Returns the verdict and whether the frame rate was too low."""
     problems = tb.log.problems()
     results = scenario.check(tb) + [("no script errors of ours", not problems, "; ".join(problems[:2]))]
+    unknown = tb.log.resources()
+    if unknown:
+        results.append(("no unknown resources of ours", False, "; ".join(unknown[:2])))
     fps, slow = frame_rate(tb)
     lines = [f"{scenario.name}: {scenario.about}", ""]
     for name, good, detail in results:

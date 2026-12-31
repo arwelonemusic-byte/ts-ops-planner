@@ -360,6 +360,69 @@ class Straggler(Defend):
         return out
 
 
+class RunIn:
+    name = "runin"
+    about = "at the end of a move every man runs to his first place, also the last ones; later, after a relaxed move and when they are in place already, they walk"
+    minutes = 9
+    zero = "orders given"
+    DEFENDS = Defend.DEFENDS
+    AREA = (5150, 6330)
+
+    def play(self, tb):
+        tb.cmd("fiafriends")
+        a, b, c, d = (Roads._squad(tb, *p) for p in ((5264, 6257), (5230, 6290), (5250, 6225), (5290, 6300)))
+        tb.data["squads"] = [a, b, c, d]
+        tb.wait(5)
+        tb.mark(self.zero)
+        x, z = self.AREA
+        seqs = [
+            tb.order(a, "defend", x=x, z=z, r=40),
+            tb.order(b, "defend", pts=[5090, 6400, 5130, 6430], dir=315),
+            tb.order(c, "move", x=5120, z=6260, slow=1),
+            tb.order(d, "move", x=5200, z=6390),
+        ]
+        for seq in seqs:
+            tb.wait_answer(seq, ("arrived", "stuck", "refuse"), 240)
+        tb.wait(190)  # they have changed their places by then
+        tb.mark("again")
+        tb.wait_answer(tb.order(a, "defend", x=x, z=z, r=40), ("arrived",), 60)
+        tb.wait(60)
+
+    def _paces(self, tb, gid, since, until=None):
+        """Speeds on the way to the first place, and those from 25 s after a man got there."""
+        held = next((g["t"] for g in tb.log.groups if g["g"] == gid and g["t"] > since and g["phase"] == 3), None)
+        first, later, longest = [], [], 0
+        if held is None:
+            return first, later, longest
+        rows = {}
+        for m in tb.men(gid, held, until):
+            if m.get("act") in self.DEFENDS:
+                rows.setdefault(m["id"], []).append(m)
+        for ms in rows.values():
+            # In place = has moved and then stood still for two samples, or never moved at all
+            there = next((i for i in range(1, len(ms)) if ms[i]["speed"] < 0.3 and ms[i - 1]["speed"] < 0.3 and ms[i]["t"] - held > 6), len(ms))
+            first += [m["speed"] for m in ms[:there] if m["speed"] > 0.5]
+            if there < len(ms):
+                longest = max(longest, ms[there]["t"] - held)
+                later += [m["speed"] for m in ms[there:] if m["speed"] > 0.5 and m["t"] > ms[there]["t"] + 25]
+        return first, later, longest
+
+    def check(self, tb):
+        t0, t1 = tb.marks[self.zero], tb.marks["again"]
+        a, b, c, d = tb.data["squads"]
+        out = []
+        for gid, what, runs in ((a, "area", True), (b, "line", True), (d, "end of a move", True), (c, "end of a relaxed move", False)):
+            first, later, longest = self._paces(tb, gid, t0, t1)
+            pace = middle(first)
+            good = pace >= 2.2 if runs else pace <= 1.9
+            out.append((f"#{gid}, {what}: they {'run' if runs else 'walk'} to their places", good if len(first) >= 5 else None, f"{pace:.1f} m/s in {len(first)} samples, the last one there after {longest:.0f} s"))
+            if runs and gid != b:  # on a line they keep their spots
+                out.append((f"#{gid}, {what}: later they walk", middle(later) <= 1.9 if len(later) >= 5 else None, f"{middle(later):.1f} m/s in {len(later)} samples"))
+        moved = [m["speed"] for m in tb.men(a, t1 + 8) if m["speed"] > 0.5 and m.get("act") in self.DEFENDS]
+        out.append((f"#{a}, ordered to defend where it is: walks", middle(moved) <= 1.9 if len(moved) >= 5 else None, f"{middle(moved):.1f} m/s in {len(moved)} samples"))
+        return out
+
+
 class GunsByGame(Defend):
     name = "guns"
     about = "like defend, but only the game itself may man the gun: PASS = our own code for that is not needed"
@@ -2227,5 +2290,5 @@ class ContactRules:
 
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Near, NearMission, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale, SameContact, ContactRules)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, RunIn, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Near, NearMission, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale, SameContact, ContactRules)
 }

@@ -51,6 +51,7 @@ The exit code is 0 when nothing failed or broke and every scenario passed at lea
 | `withdraw` | A withdrawing squad sprints, a moving one doesn't | movement |
 | `defend` | A squad told to defend takes posts and cover instead of standing around, and mans a machine gun next to it | defend, voices, guns |
 | `straggler` | One man of each squad is stuck far behind, the others defend all the same: all round with a machine gun, and along a line | defend, a game update |
+| `runin` | At the end of a move every man runs to his first place: area, line and plain move. Later they walk, and also after a relaxed move and when they are ordered to defend where they are | defend, hold, a game update |
 | `watch` | A defence that watches one side: a squad spread along a treeline and one in an area. Then the line is attacked from the front | defend, waypoints |
 | `route` | A move over several points reports each of them. A patrol goes round at a walk and holds at the end of its round after `/opforpl off` | movement, waypoints, reports |
 | `stuck` | Patrols keep going through a narrow gap in Provins | movement, waypoints |
