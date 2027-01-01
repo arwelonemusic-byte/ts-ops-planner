@@ -54,8 +54,8 @@ Everything of the first version is built. What is live: the table below. A first
 
 | Part | Committed | Live |
 |---|---|---|
-| Website | up to board #69; the start message of board #72 is not | yes (2026-12-31, up to board #69) |
-| TS Ops Planner mod | up to board #69; board #72, #75 and #77 are not | yes, 1.1.9 (2027-01-01): also areas that spawn near players (board #69) and running to the first place in a defence (board #67). Seen on the TS server with one player (session 7Z9BRQ), not with more |
+| Website | all of it | yes (2026-12-31, up to board #69); not yet the start message of board #72 |
+| TS Ops Planner mod | all of it (local git repo) | yes, 1.1.9 (2027-01-01), not yet board #72, #75 and #77: also areas that spawn near players (board #69) and running to the first place in a defence (board #67). Seen on the TS server with one player (session 7Z9BRQ), not with more |
 | TS Mission Toolkit (the "Spawn All Areas" checkbox) | yes | yes, 1.0.3 (2027-01-01) |
 | TS Replay (session retry) | all of it (local git repo) | yes, 0.2.2 (2026-12-28) |
 | TS AI (fix 3, voice mute fix, vehicle relocate, `roadCost`) | all of it (local git repo) | yes, 1.1.2 (2027-01-01) |
