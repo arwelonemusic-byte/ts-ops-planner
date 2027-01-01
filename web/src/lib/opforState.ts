@@ -149,6 +149,8 @@ export interface OpforPicture {
   orderStates: Map<number, OrderState>;
   /** The mission spawns its areas only when players come near: his groups turn up bit by bit. */
   near: boolean;
+  /** When the game said so (ms), null = it didn't. */
+  nearAt: number | null;
   /** The game closed the net (/opforpl off). */
   closed: boolean;
   /** When it did, null while it is open. */
@@ -254,6 +256,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   let closedAt: number | null = null;
   let released = false;
   let near = false;
+  let nearAt: number | null = null;
 
   const setOrder = (g: OpforGroup | undefined, seq: number | null, next: OrderState) => {
     if (seq === null) return;
@@ -330,6 +333,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
     const d = e.data;
     if (e.kind === "areas") {
       near = d.near === 1;
+      nearAt = e.at;
       continue;
     }
     if (e.kind === "posts") {
@@ -521,7 +525,7 @@ export function buildPicture(log: OpforEntry[], marks: OpforMark[]): OpforPictur
   const groups = [...byId.values()].sort(
     (a, b) => Number(a.garrison) - Number(b.garrison) || a.c - b.c || a.p - b.p || a.s - b.s || a.gid - b.gid,
   );
-  return { groups, contacts: [...contacts.values()], byId, posts, battery: state.battery, orderStates, near, closed, closedAt, released };
+  return { groups, contacts: [...contacts.values()], byId, posts, battery: state.battery, orderStates, near, nearAt, closed, closedAt, released };
 }
 
 /** 1 = just heard, falling to `floor` after `fullMs`. */

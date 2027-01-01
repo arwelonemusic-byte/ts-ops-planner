@@ -178,6 +178,12 @@ modded class TS_OpforRelayComponent
 modded class TS_OpforZones
 {
 	static ref array<vector> s_aTestbedPlayers = {};
+	static bool s_bTestbedLobby;
+
+	override protected bool IsLobby()
+	{
+		return s_bTestbedLobby;
+	}
 
 	override protected void GetObservers(notnull array<vector> observers)
 	{
@@ -348,6 +354,7 @@ class AiTestbed
 	protected static const float FRIEND_M = 20;
 	protected static const string COMMANDS = "$profile:cmds.txt";
 	protected static const ResourceName US_SQUAD = "{DDF3799FA1387848}Prefabs/Groups/BLUFOR/Group_US_RifleSquad.et";
+	protected static const ResourceName US_SPAWN_POINT = "{CEA2B24051A44525}PrefabsEditable/SpawnPoints/E_SpawnPoint_US.et";
 	protected static const ResourceName FIA_SQUAD = "{CE41AF625D05D0F0}Prefabs/Groups/INDFOR/Group_FIA_RifleSquad.et";
 	protected static const ResourceName SOVIET_SQUAD = "{E552DABF3636C2AD}Prefabs/Groups/OPFOR/Group_USSR_RifleSquad.et";
 	protected static const ResourceName SOVIET_CREWMAN = "{DCB41B3746FDD1BE}Prefabs/Characters/Factions/OPFOR/USSR_Army/Character_USSR_Rifleman.et";
@@ -467,6 +474,12 @@ class AiTestbed
 			w.Insert("0");
 		}
 
+		if (AiTestbedGuard.Run(w))
+		{
+			Log("CMD " + line);
+			return;
+		}
+
 		float x = w[1].ToFloat();
 		float z = w[2].ToFloat();
 		TS_OpforUnit unit = FindUnit(w[1].ToInt());
@@ -493,6 +506,8 @@ class AiTestbed
 			case "kill":     KillUnit(unit, w[2]); break;
 			case "thin":     ThinOut(unit, w[2].ToInt(), w[3] == "leader"); break;
 			case "count":    CountMen(); break;
+			case "lobby":    TS_OpforZones.s_bTestbedLobby = w[1].ToInt() != 0; break;
+			case "base":     Spawn(US_SPAWN_POINT, x, z, 0.3); break;
 			case "pin":      Pin(unit); break;
 			case "pinone":   PinOne(unit); break;
 			case "split":    SplitOff(unit); break;

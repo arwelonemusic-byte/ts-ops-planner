@@ -646,7 +646,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (cmd === "area") {
     const woken = asleep.splice(0, 5);
     groups.push(...woken);
-    for (const it of woken) join(it, true);
+    for (const it of woken) join(it, false);
     return console.log(`  ${woken.length} groups more, ${asleep.length} still asleep`);
   }
   if (cmd === "posts") return sendPositions(somePositions(Number(who) || 5));

@@ -11,6 +11,9 @@ Fights are never the same twice: check limits with some room, and run a
 scenario again before believing a single surprising result.
 """
 
+import random
+import re
+
 
 def distance(x, z, x2, z2):
     return ((x - x2) ** 2 + (z - z2) ** 2) ** 0.5
@@ -1391,7 +1394,7 @@ class Vehicles:
 
 class Near:
     name = "near"
-    about = "with the mission's setting off an area only spawns when players come near it, and then stays; its groups and fortifications turn up without a radio line, reinforcements still check in"
+    about = "with the mission's setting off an area only spawns when players come near it, and then stays; its groups check in, like reinforcements"
     minutes = 14
     zero = "opened with the setting off"
     # Despawn range 800 m: from each of these places exactly one area is within it
@@ -1412,7 +1415,7 @@ class Near:
         tb.cmd("open")
         tb.wait_for("the mode is open again", lambda: tb.log.link != link, 20)
         tb.new_link(tb.log.link)
-        tb.wait(60)
+        tb.wait(110)  # the forces of the start are all found
         tb.data["alone"] = self._count(tb)
 
         tb.mark("players near Provins")
@@ -1466,8 +1469,8 @@ class Near:
             got = self._joins(tb, what, until)
             far = [round(distance(r["data"]["px"], r["data"]["pz"], *place)) for r in got]
             out.append((f"{what}: the PL gets that area only", len(got) >= 2 and max(far) <= 450, f"{len(got)} groups, {far} m from its centre"))
-            loud = [r["g"] for r in got if r["data"].get("start") != 1]
-            out.append((f"{what}: they appear without a radio line", not loud, f"{len(loud)} check in"))
+            silent = [r["g"] for r in got if r["data"].get("start")]
+            out.append((f"{what}: all of them check in", not silent, f"{len(got) - len(silent)} of {len(got)}"))
         out.append(("they stay once the players have left", d["first"] > d["alone"] and d["left"] >= d["first"] - 1, f"{d['first']} men, later {d['left']}"))
         said = [r["kind"] for r in tb.answers(d["order"])]
         out.append(("and still take orders", "ack" in said, str(said)))
@@ -1506,7 +1509,7 @@ class NearMission(Near):
         out = [("the page is told that areas come later", [r["data"].get("near") for r in tb.log.reports if r["kind"] == "areas"] == [1], "")]
         out.append(("only areas within 800 m of the player spawn", len(got) >= 4 and max(far) <= self.RANGE + 450, f"{len(got)} groups, {far} m away"))
         later = self._joins(tb, "players near the wood")
-        out.append(("the wood follows when the players get there, without a radio line", len(later) >= 2 and all(r["data"].get("start") for r in later), f"{len(later)} groups"))
+        out.append(("the wood follows when the players get there, and its groups check in", len(later) >= 2 and not any(r["data"].get("start") for r in later), f"{len(later)} groups"))
         t0 = tb.marks["players near the wood"]
         off = {False: [], True: []}
         for r in tb.log.reports:
@@ -2288,7 +2291,253 @@ class ContactRules:
         return out
 
 
+def fields(text):
+    """k=v pairs of a log line, numbers as numbers."""
+    row = {}
+    for pair in text.split():
+        key, eq, value = pair.partition("=")
+        if eq:
+            try:
+                row[key] = float(value)
+            except ValueError:
+                row[key] = value
+    return row
+
+
+class Guard:
+    name = "guard"
+    about = "TS AI alone, no Opfor PL: a squad on the game's own defend waypoint (30 m, all round), an enemy appears 10 to 30 m away. Who sees him fights, and the others leave their sectors and fight, too"
+    extra = True  # not in "all"
+    minutes = 12
+    zero = "Opfor PL closed"
+    PLACE = (5150, 6330)  # open ground west of Provins
+    RADIUS = 30
+    MORTAL = ""
+    SETTLE, WATCH = 50, 45
+    TRIALS = [("one", 10), ("one", 20), ("one", 30), ("squad", 10), ("squad", 20), ("squad", 30), ("one", 0)]  # 0 = in their middle
+
+    def play(self, tb):
+        tb.cmd("close")
+        tb.wait(5)
+        tb.mark(self.zero)
+        tb.data["trials"] = [[what, metres, random.randrange(0, 360, 15)] for what, metres in self.TRIALS]
+        for what, metres, bearing in tb.data["trials"]:
+            tb.cmd("guard", *self.PLACE, self.RADIUS, self.MORTAL)
+            tb.wait(self.SETTLE)
+            tb.cmd("intrude", what, metres, bearing, self.MORTAL)
+            tb.wait(self.WATCH)
+            tb.cmd("guardclear")
+            tb.wait(4)
+
+    ROW = re.compile(r"^\s*(\d\d:\d\d:\d\d\.\d+)\s+SCRIPT\s+: \[TB\] (GUARD|INTRUDER|GUARDGROUP|INTRUDE|FIRST) (.*)$")
+
+    def rows(self, tb):
+        """{trial: {kind: [rows]}}, t = seconds since the enemy appeared, negative before."""
+        trials = {}
+        for line in tb.log.raw:
+            m = self.ROW.match(line)
+            if m:
+                h, mi, s = m[1].split(":")
+                row = {"t": int(h) * 3600 + int(mi) * 60 + float(s), **fields(m[3])}
+                trials.setdefault(int(row["trial"]), {}).setdefault(m[2], []).append(row)
+        for kinds in trials.values():
+            zero = kinds["INTRUDE"][0]["t"] if "INTRUDE" in kinds else None
+            for rows in kinds.values():
+                for row in rows:
+                    row["t"] = row["t"] - zero if zero else None
+        return trials
+
+    def men(self, kinds):
+        """One line of numbers for every guard."""
+        out = []
+        first = {r["id"]: r["t"] for r in kinds.get("FIRST", []) if r["side"] == "guard"}
+        fight = min(first.values(), default=0) + 10
+        for i in sorted({r["id"] for r in kinds.get("GUARD", [])}):
+            before = [r for r in kinds["GUARD"] if r["id"] == i and r["t"] < 0]
+            after = [r for r in kinds["GUARD"] if r["id"] == i and r["t"] >= 0 and "off" in r]
+            if not after:
+                continue
+
+            late = [r for r in after if r["t"] > fight and r["fit"]]
+
+            def when(test):
+                return next((r["t"] for r in after if test(r)), None)
+
+            out.append({
+                "id": int(i),
+                "start_off": after[0]["off"], "near": after[0]["near"], "act0": before[-1].get("act") if before else None,
+                "known": when(lambda r: r["known"]), "turned": when(lambda r: r["off"] <= 30), "target": when(lambda r: r.get("tgt")),
+                "left": when(lambda r: r.get("act") != "SCR_AIDefendBehavior"), "shot": first.get(i), "shots": int(after[-1]["shots"]),
+                "post": sum(r.get("act") == "SCR_AIDefendBehavior" for r in late) / len(late) if late else 0,
+                "watching": sum(r.get("act") == "SCR_AIDefendBehavior" for r in after) / len(after),
+                "facing": sum(r["off"] <= 45 for r in after if r["t"] > 10) / max(1, sum(r["t"] > 10 for r in after)),
+                "los": sum(r["los"] for r in after) / len(after),
+                "acts": sorted({str(r.get("act")).replace("SCR_AI", "").replace("Behavior", "") for r in after}),
+            })
+        return out
+
+    def check(self, tb):
+        out = []
+        for (what, metres, bearing), (n, kinds) in zip(tb.data["trials"], sorted(self.rows(tb).items())):
+            men = self.men(kinds)
+            name = f"{what} at {metres} m, {bearing} deg ({kinds['INTRUDE'][0]['centre']:.0f} m from the middle)" if "INTRUDE" in kinds else what
+            if not men:
+                out.append((name, None, "nothing measured"))
+                continue
+            shot = sorted(m["shot"] for m in men if m["shot"] is not None)
+            # Still or again at his post: from 10 s after the squad's first shot on he mostly watched his sector
+            idle = [m["id"] for m in men if m["post"] > 0.5]
+            quiet = [m["id"] for m in men if not m["shots"] and m["id"] not in idle]
+            detail = f"{len(shot)} of {len(men)} fired, after {[round(s) for s in shot]} s"
+            if idle:
+                fired = [m["id"] for m in men if m["id"] in idle and m["shots"]]
+                detail += f"; {len(idle)} watched their sectors during the fight {idle}" + (f", {fired} after a few shots" if fired else "")
+            if quiet:
+                detail += f"; {len(quiet)} left them without firing {quiet}"
+            out.append((name, None if not shot else not idle, detail))
+        return out
+
+
+class GuardMortal(Guard):
+    name = "guardmortal"
+    about = "the same with normal damage"
+    MORTAL = "mortal"
+
+
+class Lobby(Near):
+    name = "lobby"
+    about = "with the mission's setting off, all players wait in the pre-game lobby: the PL gets the areas near the place where they will deploy, silently, and no others; areas they come to later check in"
+    minutes = 8
+    zero = "opened in the lobby"
+
+    def play(self, tb):
+        tb.wait(60)
+        tb.cmd("close")
+        tb.wait(40)
+        tb.cmd("near", 1)
+        tb.cmd("lobby", 1)
+        tb.cmd("base", *self.BY_PROVINS)
+        link = tb.log.link
+        tb.mark(self.zero)
+        tb.cmd("open")
+        tb.wait_for("the mode is open again", lambda: tb.log.link != link, 20)
+        tb.new_link(tb.log.link)
+        tb.wait(150)
+        tb.mark("players deploy")
+        tb.cmd("lobby", 0)
+        tb.cmd("player", *self.BY_PROVINS)
+        tb.wait(50)
+        tb.mark("players near the wood")
+        tb.cmd("noplayer")
+        tb.cmd("player", *self.BY_WILD)
+        tb.wait(110)
+
+    def check(self, tb):
+        out = []
+        for what, until, place in ((self.zero, "players deploy", self.PROVINS), ("players near the wood", None, self.WILD)):
+            got = [r for r in self._joins(tb, what, until) if not r["data"].get("veh")]
+            far = [round(distance(r["data"]["px"], r["data"]["pz"], *place)) for r in got]
+            out.append((f"{what}: the PL gets that area only", len(got) >= 2 and max(far) <= 450, f"{len(got)} groups, {far} m from its centre"))
+            silent = [r["g"] for r in got if r["data"].get("start")]
+            out.append((f"{what}: " + ("without a radio line" if until else "all of them check in"), len(silent) == (len(got) if until else 0), f"{len(got) - len(silent)} of {len(got)} check in"))
+        again = self._joins(tb, "players deploy", "players near the wood")
+        out.append(("nobody new when they deploy", not again, f"{len(again)} groups"))
+        return out
+
+
+class UnderFire(Guard):
+    name = "underfire"
+    about = "a US squad opens fire from the side on a squad that is on its way: to a place it has to defend, on a plain move, and on a relaxed one. They have to shoot back, and go on once it is over. Past an enemy who doesn't shoot they just walk on. Nobody can be hurt"
+    minutes = 18
+    zero = "first squad"
+    START, TARGET = (5050, 6330), (5050, 6630)
+    SIDE, AHEAD = 60, 25  # where the enemy appears, metres from the squad's middle
+    WATCH = 50
+    QUIET = "past a quiet enemy"
+    TRIALS = [("defend", {"r": 30}), ("move", {}), (QUIET, {}), ("relaxed move", {"slow": 1})]
+
+    def play(self, tb):
+        tb.mark(self.zero)
+        tb.data["trials"] = []
+        for what, extra in self.TRIALS:
+            known = set(tb.squads())
+            tb.cmd("march", *self.START, self.MORTAL)
+            tb.wait_for("the squad checks in", lambda: [g for g in set(tb.squads()) - known if distance(*tb.place(g), *self.START) < 60], 60)
+            gid = next(g for g in set(tb.squads()) - known if distance(*tb.place(g), *self.START) < 60)
+            tb.wait(5)
+            x0, z0 = tb.place(gid)
+            x1, z1 = self.TARGET
+            seq = tb.order(gid, "defend" if what == "defend" else "move", x=x1, z=z1, **extra)
+            tb.wait_for("they are on their way", lambda: distance(*tb.place(gid), x0, z0) > 40, 90)
+            x, z = tb.place(gid)
+            far = distance(x, z, x1, z1)
+            ux, uz = (x1 - x) / far, (z1 - z) / far
+            tb.cmd("ambush", round(x + ux * self.AHEAD + uz * self.SIDE), round(z + uz * self.AHEAD - ux * self.SIDE), self.MORTAL or 0, "quiet" if what == self.QUIET else "")
+            tb.data["trials"].append([what, gid, seq])
+            tb.wait(self.WATCH)
+            tb.cmd("ambushgone")
+            tb.mark(f"{what}: enemy gone")
+            if what != self.QUIET:
+                for _ in range(32 if extra.get("slow") else 15):  # normally 20 s without a shot, and then the rest of the way
+                    if any(r["kind"] == "arrived" for r in tb.log.update().reports if r["re"] == seq):
+                        break
+                    tb.wait(10)
+            tb.cmd("guardclear")
+            tb.wait(5)
+
+    def check(self, tb):
+        out = []
+        for (what, gid, seq), (n, kinds) in zip(tb.data["trials"], sorted(self.rows(tb).items())):
+            arrived = [r["t"] for r in tb.answers(seq) if r["kind"] == "arrived"]
+            if what == self.QUIET:
+                after = [r for r in kinds["GUARD"] if 0 <= r["t"] <= 25]
+                near = min((r["near"] for r in after if "near" in r), default=999)
+                speeds = []
+                for i in {r["id"] for r in after}:
+                    mine = [r for r in after if r["id"] == i]
+                    speeds.append(distance(mine[0]["x"], mine[0]["z"], mine[-1]["x"], mine[-1]["z"]) / max(1, mine[-1]["t"] - mine[0]["t"]))
+                knew = sum(r.get("known", 0) for r in after)
+                theirs = len([r for r in kinds.get("FIRST", []) if r["side"] == "intruder"])
+                speed = sum(speeds) / max(1, len(speeds))
+                out.append((f"{what}: they don't stop", speed > 2 if knew and not theirs else None, f"{speed:.1f} m/s, as close as {near:.0f} m, {knew:.0f} times somebody knew of him, {theirs} of them fired"))
+                continue
+            gone = tb.marks[f"{what}: enemy gone"]
+            men_left = {r["id"] for r in kinds["GUARD"] if r["t"] > self.WATCH and r["fit"]}
+            out.append((f"{what}: they go on once it is over", bool(arrived) if men_left else None, f"arrived {arrived[0] - gone:.0f} s after the enemy was gone" if arrived else f"not in time, {len(men_left)} men left"))
+            shot_at = min((r["t"] for r in kinds.get("FIRST", []) if r["side"] == "intruder"), default=None)
+            if shot_at is None:
+                out.append((what, None, "the enemy never fired"))
+                continue
+            # Only while they are on their way: once there they defend
+            there = [r["t"] for r in kinds["GUARD"] if r["t"] > shot_at and distance(r["x"], r["z"], *self.TARGET) < 35]
+            end = min(shot_at + 25, min(there, default=999))
+            rows = [r for r in kinds["GUARD"] if shot_at <= r["t"] <= end]
+            men = sorted({r["id"] for r in rows})
+            fired = {r["id"]: r["t"] - shot_at for r in kinds.get("FIRST", []) if r["side"] == "guard" and r["t"] <= end}
+            shots = sum(max((r["shots"] for r in rows if r["id"] == i), default=0) for i in men)
+            theirs = sum(max((r["shots"] for r in kinds["INTRUDER"] if r["id"] == i and r["t"] <= end), default=0) for i in {r["id"] for r in kinds["INTRUDER"]})
+            went = []
+            for i in men:
+                mine = [r for r in rows if r["id"] == i]
+                went.append(distance(mine[0]["x"], mine[0]["z"], mine[-1]["x"], mine[-1]["z"]) / max(1, mine[-1]["t"] - mine[0]["t"]))
+            acts = {}
+            for r in rows:
+                name = str(r.get("act")).replace("SCR_AI", "").replace("Behavior", "")
+                acts[name] = acts.get(name, 0) + 1
+            clear = sum(r.get("los", 0) for r in rows) / max(1, len(rows))
+            detail = f"{len(fired)} of {len(men)} fired {shots:.0f} rounds in {end - shot_at:.0f} s, first after {min(fired.values(), default=0):.0f} s; {theirs:.0f} rounds at them; on average {sum(went) / max(1, len(went)):.1f} m/s; clear view {clear:.0%}; {sorted(acts.items(), key=lambda a: -a[1])[:4]}"
+            ok = len(fired) * 2 >= len(men)
+            out.append((f"{what}: at least half of them shoot back", ok if theirs >= 10 and clear >= 0.2 else None, detail))
+        return out
+
+
+class UnderFireMortal(UnderFire):
+    name = "underfiremortal"
+    about = "the same with normal damage"
+    MORTAL = "mortal"
+
+
 SCENARIOS = {
     s.name: s()
-    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, RunIn, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Near, NearMission, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale, SameContact, ContactRules)
+    for s in (Orders, Push, Dead, Gone, HoldFire, Withdraw, Defend, Straggler, RunIn, GunsByGame, Watch, Flank, FlankRound, Route, Stuck, Detour, Roads, RoadsFar, Town, Nowhere, Removed, Patrol, Posts, Crews, Leave, Btr, ThirdSide, Defences, Vehicles, Near, NearMission, Messages, Lone, LoneHunt, LoneCut, LoneOff, Losses, Artillery, Morale, SameContact, ContactRules, Guard, GuardMortal, Lobby, UnderFire, UnderFireMortal)
 }
